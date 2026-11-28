@@ -1,0 +1,13 @@
+dhclient requests an IPv4 lease. ifconfig ADDRESS MASK configures static
+IPv4. route GATEWAY sets the default route. Write a resolver to /net/dns.
+host NAME [SERVER!PORT] resolves an IPv4 address. ping HOST sends one
+echo request. nc HOST PORT sends stdin, half-closes, then prints replies.
+httpget http://HOST[:PORT]/PATH prints HTTP response headers and body.
+Open /net/tcp/clone or /net/udp/clone and read the slot number. Keep the
+descriptor open while opening SLOT/ctl and SLOT/data. Write connect IP!PORT
+to ctl. TCP connects asynchronously. Data I/O blocks with a 10 s inactivity
+deadline. shutdown on TCP ctl closes the sending half. The last close
+releases the slot. Up to six connections share the protocol namespace.
+telnet HOST [PORT] connects a plain-text terminal and refuses optional
+Telnet features. Data and control are visible on the wire. No encryption
+or authentication is provided by the protocol client.

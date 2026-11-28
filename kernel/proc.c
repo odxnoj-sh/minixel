@@ -117,6 +117,7 @@ static int load(struct proc *p, const char *path)
 	*(uint *)phys(t, sp) = argc[0];
 	activate(0);
 	drop(p);
+	p->brkbase=BASE;for(int j=0;j<1007;j++)if(t->pt[j])p->brkbase=BASE+(j+1)*PAGE;p->brkend=p->brkbase;
 	p->pd = t->pd;
 	p->pt = t->pt;
 	t->pd = t->pt = 0;
@@ -171,6 +172,7 @@ static int clone(void)
 			memcpy(phys(p, BASE + i * PAGE), phys(cur, BASE + i * PAGE), PAGE);
 		}
 	inherit(p, cur);
+	p->brkbase=cur->brkbase;p->brkend=cur->brkend;
 	p->parent = cur->pid;
 	*p->f = *cur->f;
 	p->f->eax = 0;
@@ -267,6 +269,7 @@ static int dispatch(int op, uint a, uint b, uint c)
 			return -1;
 		event(TEXEC, 0, 0, 0, 0);
 		return 0;
+	case SBRK:return grow((int)a);
 	case GETPID:
 		return cur->pid;
 	case EXIT:
@@ -302,12 +305,12 @@ struct frame *trap(struct frame *f)
 		irqs[v - 32]++;
 		event(TIRQ, v - 32, 0, 0, 0);
 		if (v == 32) {
-			ticks++;
+			ticks++;netpoll();
 			if ((f->cs & 3) == 3)
 				cur->ticks++;
 			for (int i = 0; i < NP; i++)
 				if (procs[i].state == BLOCK
-				    && (procs[i].wakeio || (int)(ticks - procs[i].wake) >= 0))
+				    && ((procs[i].wakeio==2 && (in(0x3fd)&1)) || ((procs[i].wakeio==0||procs[i].wakeio==3) && (int)(ticks - procs[i].wake) >= 0)))
 					procs[i].state = RUN;
 		}
 		if (v == 33) {
@@ -363,7 +366,7 @@ struct frame *trap(struct frame *f)
 		}
 		die(cur, 128 + v);
 	}
-	int start = cur - procs;
+	schedules++;int start = cur - procs;
 	for (;;) {
 		for (int j = 1; j <= NP; j++) {
 			struct proc *p = procs + ((start + j) % NP);

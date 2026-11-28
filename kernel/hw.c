@@ -42,6 +42,8 @@ static int pos;
 static volatile ushort *screen = (void *)0xb8000;
 void console(int c, int serialonly)
 {
+ if(c==12&&!serialonly){for(int i=0;i<2000;i++)screen[i]=0x720;pos=0;const char*s="\033[2J\033[H";while(*s)console(*s++,1);c='\r';}
+
 	while (!(in(0x3fd) & 32));
 	if (c == '\n') {
 		out(0x3f8, '\r');
@@ -226,4 +228,11 @@ int input(int dev)
 		return c == '\r' ? '\n' : c;
 	}
 	return -1;
+}
+static int cmos(int r){out(0x70,r);return in(0x71);}
+void rtcinfo(struct buf*b){
+ int regs[]={9,8,7,4,2,0},a[6],prev[6]={-1};for(int attempt=0;attempt<10;attempt++){
+ int timeout=100000;while((cmos(10)&128)&&--timeout);if(!timeout)return;int mode=cmos(11);
+ for(int i=0;i<6;i++){int val=cmos(regs[i]),pm=i==3&&(val&128);if(i==3)val&=127;if(!(mode&4))val=(val>>4)*10+(val&15);if(i==3&&!(mode&2))val=val%12+(pm?12:0);a[i]=val;}
+ if(!memcmp(a,prev,sizeof(a))){word(b,"20");for(int i=0;i<6;i++){if(i)word(b,i<=2?"-":i==3?" ":":");if(a[i]<10)word(b,"0");num(b,a[i]);}word(b,"\n");return;}memcpy(prev,a,sizeof(a));}
 }

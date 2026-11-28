@@ -6,6 +6,7 @@ def measure():
     symbols={v[3]:int(v[1],16) for line in subprocess.check_output(['nm','-S','dist/kernel.debug.elf'],text=True).splitlines() if len(v:=line.split())==4}
     return dict(kernel_elf=elf.stat().st_size,debug_elf=Path('dist/kernel.debug.elf').stat().st_size,
                 kernel_loadable_bytes=sum(int(v[4],16) for v in load),kernel_static_memory=sum(int(v[5],16) for v in load),
+                ethernet_dma=symbols['rx']+symbols['tx'], protocol_heap=symbols['ram_heap'],protocol_pools=sum(v for k,v in symbols.items() if k.startswith('memp_memory_')),
                 allocator_bitmaps=symbols['avail']+symbols['busy'],trace_ring=symbols['ring'],
                 userspace=sum(p.stat().st_size for p in Path('build/bin').iterdir()),root_archive=Path('build/root').stat().st_size,
                 iso=Path('dist/minixel.iso').stat().st_size,virtual_disk=Path('dist/minixel.img').stat().st_size)

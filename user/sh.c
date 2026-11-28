@@ -7,6 +7,7 @@ struct token {
 };
 static char pool[3072], vars[20][128], *environment[21];
 static int nv, status;
+static int scriptfd=-1,scriptargc;static char**scriptargv;
 static int operator(char c)
 {
 	return c == '|' || c == '&' || c == ';' || c == '<' || c == '>';
@@ -88,14 +89,15 @@ static int tokens(char **src, struct token *t, int *end)
 			if (c == '\\' && quote != '\'') {
 				if (!*s)
 					return -1;
-				c = *s++;
+				if(quote!='"'||*s=='"'||*s=='\\'||*s=='$')c = *s++;
 			} else if (c == '$' && quote != '\'') {
 				char key[128], value[16];
 				char *v;
 				int j = 0;
-				if (*s == '?') {
+				if (*s == '?' || *s=='#' || *s=='$') {
+ char special=*s;
 					s++;
-					int a = status, k = 15;
+					int a = special=='?'?status:special=='#'?scriptargc-1:S(GETPID,0,0,0), k = 15;
 					value[k] = 0;
 					do {
 						value[--k] = '0' + a % 10;
@@ -103,13 +105,15 @@ static int tokens(char **src, struct token *t, int *end)
 					} while (a);
 					v = value + k;
 				} else {
+					int brace=*s=='{';if(brace)s++;
 					while (namechar(*s)) {
 						if (j == 127)
 							return -1;
 						key[j++] = *s++;
 					}
+					if(brace&&(*s++!='}'||!j))return -1;
 					key[j] = 0;
-					v = j ? getenv(key) : "$";
+					v = j==1&&key[0]>='0'&&key[0]<='9'?(key[0]-'0'<scriptargc?scriptargv[key[0]-'0']:""):j?getenv(key):"$";
 				}
 				if (v)
 					while (*v) {
@@ -219,6 +223,7 @@ static int pipeline(struct token *t, int n)
 			break;
 		int p = fork();
 		if (!p) {
+ if(scriptfd>2)close(scriptfd);
 			if (prev >= 0) {
 				dup(prev, 0);
 				close(prev);
@@ -276,7 +281,7 @@ int main(int ac, char **av)
 {
 	for (char **p = env; *p; p++)
 		setvar(*p);
-	env = environment;
+	env = environment;scriptargc=ac>1?ac-1:ac;scriptargv=ac>1?av+1:av;
 	if (ac == 3 && eq(av[1], "-c")) {
 		line(av[2]);
 		return status;
@@ -284,27 +289,28 @@ int main(int ac, char **av)
 	int f = ac > 1 ? open(av[1], RD) : 0;
 	if (f < 0)
 		return 1;
+	scriptfd=f;int interactive=ac==1&&S(ISATTY,0,0,0);
 	char buf[1024];
 	for (;;) {
-		if (!f)
+		if (interactive)
 			put(1, "# ");
 		int n = 0, overflow = 0;
 		char c = 0;
 		int r;
 		while ((r = read(f, &c, 1)) == 1) {
-			if (!f && c == 4) {
+			if (interactive && c == 4) {
 				if (!n)
 					r = 0;
 				break;
 			}
-			if (!f && (c == 8 || c == 127)) {
+			if (interactive && (c == 8 || c == 127)) {
 				if (n) {
 					n--;
 					put(1, "\b \b");
 				}
 				continue;
 			}
-			if (!f)
+			if (interactive)
 				send(1, &c, 1);
 			if (c == '\n')
 				break;

@@ -14,6 +14,7 @@ struct frame {
 enum { UNUSED, RUN, BLOCK, ZOMBIE };
 struct proc {
 	int pid, parent, state, status, cwd, fd[NF], wakeio, retrying;
+	uint brkbase, brkend;
 	uint ticks, switches, wake, *pd, *pt;
 	struct frame *f;
 	char name[32], args[512];
@@ -92,3 +93,10 @@ int storageio(void *, uint);
 int snapshot(int);
 void storageinfo(struct buf *);
 extern int mounted;
+#include "netabi.h"
+extern int ethernet;
+void netinit(void);void netpoll(void);int netopen(int);void netclose(int);
+int netio(int,int,int,char*,uint,int*);void netinfo(struct buf*);
+int netdir(int,int,int);void networkfiles(void);
+extern uint schedules;int grow(int);
+int memcmp(const void*,const void*,uint);void rtcinfo(struct buf*);

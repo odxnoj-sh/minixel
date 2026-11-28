@@ -1,0 +1,3 @@
+sh [script] or sh -c command. Use quotes to group words, export to set
+environment variables, and pipes or redirections to connect descriptors.
+Separate commands with semicolons. && and || test the previous exit status.

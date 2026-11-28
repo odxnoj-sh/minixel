@@ -32,3 +32,11 @@ the rows from a supplied Courier10PitchBT-Roman PFB using Ghostscript.
 
 The BIOS CD loader, kernel, filesystem, C runtime and commands are built
 from the sources here. No GRUB installation or external ISO tool is needed.
+
+Release 0.2 includes a native RTL8139 driver and a freestanding lwIP
+2.2.1 port. Protocol sources and their BSD license are in vendor/lwip.
+With a QEMU RTL8139, run dhclient before network commands. The source
+archive includes the selected protocol code and required headers.
+Add -nic none for an isolated guest, or use
+-netdev user,id=lan -device rtl8139,netdev=lan for wired networking.
+shutdown halts the CPU. reboot resets the QEMU PC. Neither commits /home.

@@ -856,9 +856,18 @@ CMD(printf)
 	return 0;
 }
 
+static int prettytrace(void){
+ struct reader r={.f=open("/kern/trace",RD)};if(r.f<0)return 1;char line[192];int n;
+ while((n=readline(&r,line,sizeof(line)))>0){char*v[8];int k=0;char*p=line;while(*p&&k<8){v[k++]=p;while(*p&&*p!=' '&&*p!='\n')p++;if(*p)*p++=0;}
+ if(k==2){put(1,v[0]);put(1," ");put(1,v[1]);nl();continue;}
+ if(k!=8)continue;if(eq(v[3],"syscall_exit")){put(1,v[4]);put(1," = ");put(1,v[5]);nl();}
+ else if(eq(v[3],"syscall_enter")){put(1,v[4]);put(1,"(");for(int i=5;i<8;i++){if(i!=5)put(1,", ");uint x=0;for(char*q=v[i];*q;q++)x=x*10+*q-'0';char h[11]="0x00000000";for(int j=9;j>=2;j--){h[j]="0123456789abcdef"[x&15];x>>=4;}put(1,h);}put(1,")\n");}}
+ close(r.f);return n<0;
+}
 CMD(trace)
 {
-	if (ac < 2)
+	int mode=0,first=1;if(ac>1&&eq(av[1],"-s")){mode=1;first++;}else if(ac>1&&eq(av[1],"-r")){mode=2;first++;}
+	if (ac <= first)
 		return 2;
 	int f = open("/kern/tracectl", WR);
 	if (f < 0 || write(f, "next", 4) != 4) {
@@ -868,12 +877,12 @@ CMD(trace)
 	int p = fork();
 	if (!p) {
 		close(f);
-		run(av + 1, env);
+		run(av + first, env);
 		exit(127);
 	}
 	int s = 1;
 	if (p > 0 && wait(p, &s) >= 0) {
-		if (show("/kern/trace"))
+		if (mode==1?show("/kern/tracesummary"):mode==2?show("/kern/trace"):prettytrace())
 			s = 1;
 	}
 	if (write(f, "off", 3) != 3)
@@ -918,7 +927,7 @@ CMD(fetch)
 	const char *label[] =
 	    { "", "os:", "kernel:", "arch:", "cpu:", "uptime:", "memory:", "shell:", "procs:" };
 	char userhost[128];
-	char *u = getenv("USER");
+	char ident[80];char *u=get("/kern/identity",ident,80)<0?0:value(ident,"user");
 	if (u && get("/kern/hostname", host, 64) >= 0 && len(u) + len(host) + 2 <= 128) {
 		copystr(userhost, 128, u);
 		int n = len(u);
@@ -937,7 +946,7 @@ CMD(fetch)
 	if (get("/kern/uptime", up, 96) >= 0)
 		v[5] = value(up, "seconds");
 	if (get("/kern/memory", mem, 256) >= 0)
-		v[6] = value(mem, "allocated");
+		v[6] = mem;
 	v[7] = getenv("SHELL");
 	int f = open("/proc", RD), count = 0;
 	if (f >= 0) {
@@ -980,18 +989,29 @@ CMD(fetch)
 			}
 			if (i == 8)
 				number(1, count);
-			else
-				put(1, v[i]);
+			else if(i==6){char duplicate[256];copystr(duplicate,256,mem);char*a=value(duplicate,"allocated"),*t=value(mem,"total");if(a&&t){number(1,integer(a)/1024);put(1," / ");number(1,integer(t)/1024);put(1," KiB");}}
+ else put(1, v[i]);
 			if (i == 5)
 				put(1, " s");
-			if (i == 6)
-				put(1, " B");
+			
 		}
 		nl();
 	}
 	return 0;
 }
 
+CMD(whoami){(void)av;if(ac!=1)return 2;char b[80];if(get("/kern/identity",b,80)<0)return 1;char*s=value(b,"user");if(!s)return 1;put(1,s);nl();return 0;}
+CMD(id){(void)ac;(void)av;return show("/kern/identity");}
+CMD(tty){(void)ac;(void)av;if(!S(ISATTY,0,0,0)){put(1,"not a tty\n");return 1;}put(1,"/dev/cons\n");return 0;}
+CMD(date){(void)ac;(void)av;return show("/kern/rtc");}
+CMD(clear){(void)ac;(void)av;return put(1,"\f")<0;}
+CMD(man){char path[96];if(ac!=2)return 2;for(char*p=av[1];*p;p++)if(*p=='/')return 2;return join(path,96,"/usr/share/man",av[1])||show(path);}
+CMD(yes){while(1){if(ac==1){if(put(1,"y\n")<0)return 1;}else if(u_echo(ac,av))return 1;}}
+CMD(strings){int f=ac>1?open(av[1],RD):0;char b[256],first[4];int r,k=0;while((r=read(f,b,256))>0)for(int i=0;i<r;i++){char c=b[i];if(c>=32&&c<127){if(k<4){first[k++]=c;if(k==4)send(1,first,4);}else send(1,&c,1);}else{if(k==4)nl();k=0;}}if(k==4)nl();return r<0;}
+CMD(more){if(!S(ISATTY,1,0,0))return u_cat(ac,av);int f=ac>1?open(av[1],RD):0,k=open("/dev/cons",RD),rows=0;char b;int r;while((r=read(f,&b,1))>0){send(1,&b,1);if(b=='\n'&&++rows==23){put(1,"--More--");char key;if(read(k,&key,1)!=1||key=='q')return 0;put(1,"\r        \r");rows=0;}}return r<0;}
+CMD(time){if(ac<2)return 2;char b[96];if(get("/kern/uptime",b,96)<0)return 1;int start=integer(value(b,"ticks"));int p=fork(),rc;if(!p){run(av+1,env);exit(127);}if(p<0||wait(p,&rc)<0||get("/kern/uptime",b,96)<0)return 1;put(2,"elapsed_ticks ");number(2,integer(value(b,"ticks"))-start);put(2,"\n");return rc;}
+CMD(shutdown){(void)ac;(void)av;int f=open("/kern/power",WR);return f<0||put(f,"halt")<0;}
+CMD(reboot){(void)ac;(void)av;int f=open("/kern/power",WR);return f<0||put(f,"reboot")<0;}
 int main(int ac, char **av)
 {
 	int r = PROGRAM(ac, av);

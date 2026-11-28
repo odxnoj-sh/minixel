@@ -1,4 +1,4 @@
-MINIXEL 0.1
+MINIXEL 0.2
 
 BIOS loads an El Torito no-emulation boot sector. The loader reads the
 kernel from the CD with INT 13h, obtains the E820 map, enables A20 and
@@ -28,6 +28,8 @@ checks ELF32 load extents and permissions before replacing an address
 space. User text is read-only. Non-PAE i686 pages have no execute-disable
 bit. The processor enforces ring separation on both loads and stores.
 
+Blocking calls can cause several process switches within one tick. A scheduling decision counts an entry to the scheduler, and switches counts changes of process.
+
 A timer tick can preempt a running user process. Round-robin scheduling
 chooses a runnable slot. Blocked system calls sleep and retry when woken.
 PID 1 starts the shell and reaps orphans. Zombies retain inspection
@@ -44,7 +46,7 @@ hold up to 128 KiB. This system has one administrative user.
 Read /kern and /proc through ordinary files. Opening an information
 file captures a private text snapshot up to 4096 bytes. Reads advance
 the shared offset. An open process snapshot survives exit and reap.
-maps lists decimal start and exclusive end addresses. fd lists descriptor
+maps lists hexadecimal start and exclusive end addresses. fd lists descriptor
 numbers, inode numbers and offsets. cmdline contains display arguments
 separated by spaces. Stat sizes on regular files are logical bytes.
 Generated and device files have no stored data length. du totals logical
@@ -77,3 +79,21 @@ command lists. grep supports anchors, dot, bracket ranges and star.
 sort accepts 128 lines of up to 255 bytes. tail buffers up to 64 lines.
 ed supports line addresses, ranges, a, i, p, d, =, w, q and Q. Its buffer
 holds 128 lines of up to 255 bytes. Commands use bounded native subsets.
+
+The sbrk interface grows or shrinks a private eagerly mapped user heap.
+The guard below the stack bounds its growth. /kern/heap sums requested
+break bytes and mapped heap pages across live address spaces. These pages
+are already included in /kern/memory allocated. /proc/self resolves to
+the caller. trace -s reports per-session counts including overwritten
+events. trace -r prints the raw ring. Default trace prints register
+arguments in hexadecimal and returned values in decimal.
+
+On a QEMU PC with a bus-zero RTL8139, the kernel enables PCI bus mastering
+and provides /net. One timer service drains up to eight Ethernet frames
+per tick and advances lwIP timers. TCP and UDP are client interfaces.
+Receive buffers, connection slots and transmit descriptors are bounded.
+TCP uses lwIP acknowledgments, congestion control, retransmission timers
+and FIN handling. IPv4 fragmentation, TCP listen, TLS and IPv6 are
+disabled. The resolver handles IPv4 A records and ordered CNAME chains
+in a single UDP reply. It does not retry truncated DNS messages over TCP.
+See /usr/share/man/net. No USB host or tethering driver is installed.

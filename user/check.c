@@ -83,9 +83,10 @@ static int countfd(int fds)
 }
 
 static volatile int private = 91;
+static int heapcheck(void);
 int main(int ac, char **av)
 {
-	(void)ac;
+	if(ac==2&&eq(av[1],"heap")){if(heapcheck())return fail("heap exhaustion");put(1,"heap and OOM rollback passed\n");return 0;}
 	(void)av;
 	int pid = S(GETPID, 0, 0, 0), cs;
 	asm volatile ("mov %%cs,%0":"=r" (cs));
@@ -182,4 +183,16 @@ int main(int ac, char **av)
 	put(1,
 	    "CPL3 protection fork wait allocation reclamation snapshots descriptors preemption kill ELF validation passed\n");
 	return 0;
+}
+static int heapcheck(void){
+ uint start=(uint)sbrk(0);if((int)start<0)return 1;
+ for(int i=0;i<20;i++){char*p=calloc(33,141);if(!p||p[4096])return 1;p[4096]=42;char*q=realloc(p,9977);if(!q||q[4096]!=42)return 1;free(q);}
+ if((uint)sbrk(0)!=start)return 1;int z=open("/dev/zero",RD);
+ if(sbrk(4096)==(void*)-1||read(z,(void*)(start+4095),2)>=0||sbrk(-4096)==(void*)-1)return 1;close(z);
+ int before=field("/kern/memory","allocated"),gate[2],report[2],release[2],pids[5],n=0;
+ if(S(PIPE,gate,0,0)||S(PIPE,report,0,0)||S(PIPE,release,0,0))return 1;
+ for(;n<5;n++){int p=fork();if(p<0)break;if(!p){char c;if(read(gate[0],&c,1)!=1)exit(1);while(sbrk(17*4096)!=(void*)-1);uint end=(uint)sbrk(0);c=end+17*4096<=0x403ef000?'x':'v';write(report[1],&c,1);read(release[0],&c,1);exit(0);}pids[n]=p;}
+ if(n==0)return 1;write(gate[1],"start",n);int exhausted=0;for(int i=0;i<n;i++){char c;if(read(report[0],&c,1)!=1)return 1;exhausted|=c=='x';}
+ write(release[1],"ready",n);for(int i=0;i<n;i++){int s;if(wait(pids[i],&s)!=pids[i]||s)return 1;}for(int i=0;i<2;i++){close(gate[i]);close(report[i]);close(release[i]);}
+ return !exhausted||field("/kern/memory","allocated")!=before;
 }

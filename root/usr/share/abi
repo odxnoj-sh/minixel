@@ -47,3 +47,10 @@ directory, device, generated file and pipe. struct dirent contains one
 32-byte terminated name. Directory descriptors maintain a traversal
 offset. A wait status is an exit code, 128 plus a CPU exception vector,
 or 143 for kill. A null wait status pointer discards the code.
+
+23 sbrk     signed byte delta         previous break, or -1
+24 isatty   fd                        one for the console, otherwise zero
+
+Sbrk maps or releases whole pages on boundary crossings. Failed growth
+rolls back any partially allocated pages. The native runtime provides
+malloc, calloc, realloc and free. File type 6 denotes a network entry.

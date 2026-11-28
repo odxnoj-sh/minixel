@@ -26,3 +26,4 @@ char *getenv(const char *);
 int join(char *, int, const char *, const char *);
 int run(char **, char **);
 int main(int, char **);
+void *sbrk(int);void *malloc(uint);void *calloc(uint,uint);void *realloc(void*,uint);void free(void*);

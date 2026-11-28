@@ -9,5 +9,5 @@ void main(void)
 	fsinit();
 	storageinit();
 	storedevice();
-	procinit();
+	netinit();networkfiles();procinit();
 }

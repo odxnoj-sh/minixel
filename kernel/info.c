@@ -1,7 +1,7 @@
 #include "k.h"
 const char *sysnames[NSYS] =
     { "", "read", "write", "open", "close", "fork", "exec", "wait", "exit", "getpid", "pipe", "dup",
-"chdir", "getcwd", "stat", "mkdir", "unlink", "link", "readdir", "sleep", "kill", "chmod", "rmdir" };
+"chdir", "getcwd", "stat", "mkdir", "unlink", "link", "readdir", "sleep", "kill", "chmod", "rmdir","sbrk","isatty" };
 void word(struct buf *b, const char *s)
 {
 	while (*s && b->n < b->cap)
@@ -54,10 +54,12 @@ void traceend(int pid)
 static const char *events[] =
     { "syscall_enter", "syscall_exit", "fork", "exec", "exit", "context_switch", "page_fault",
 "irq" };
+static uint summary[NSYS];
 void event(int type, uint a, uint b, uint c, uint d)
 {
 	if (!target || !cur || (target != (uint)cur->pid && target != 0xffffffff))
 		return;
+	if(type==TENTER&&a<NSYS)summary[a]++;
 	ring[seq % 80] = (struct record) { seq + 1, ticks, cur->pid, type, a, b, c, d };
 	seq++;
 	if (count == 80)
@@ -94,10 +96,12 @@ int control(const char *s, int n)
 	else
 		return -1;
 	owner = cur->pid;
-	seq = count = lost = 0;
+	memset(summary,0,sizeof(summary));seq = count = lost = 0;
 	return size;
 }
 
+uint schedules;
+static void hexaddr(struct buf*b,uint v){char s[11]="0x00000000";for(int i=9;i>=2;i--){s[i]="0123456789abcdef"[v&15];v>>=4;}word(b,s);}
 int info(int id, int pid, char *s, int cap)
 {
 	struct buf buf = { s, 0, cap }, *b = &buf;
@@ -133,11 +137,11 @@ int info(int id, int pid, char *s, int cap)
 					i++;
 					continue;
 				}
-				num(b, BASE + i * PAGE);
+				hexaddr(b, BASE + i * PAGE);
 				word(b, " ");
 				while (i < 1024 && (p->pt[i] & 7) == flags)
 					i++;
-				num(b, BASE + i * PAGE);
+				hexaddr(b, BASE + i * PAGE);
 				word(b, flags & 2 ? " rw user\n" : " r user\n");
 			}
 		}
@@ -151,7 +155,7 @@ int info(int id, int pid, char *s, int cap)
 	}
 	switch (id) {
 	case 0:
-		word(b, "MINIXEL 0.1\n");
+		word(b, "MINIXEL 0.2\n");
 		break;
 	case 1:
 		word(b, "i686\n");
@@ -187,8 +191,14 @@ int info(int id, int pid, char *s, int cap)
 		field(b, "allocated", used);
 		field(b, "free", usable - used);
 		break;
+	case 19:for(int i=1;i<NSYS;i++)if(summary[i])field(b,sysnames[i],summary[i]);break;
+ case 20:rtcinfo(b);break;case 21:word(b,"halt reboot\n");break;
+ case 22:{uint bytes=0,pages=0;for(int j=0;j<NP;j++)if(procs[j].pd){uint n=procs[j].brkend-procs[j].brkbase;bytes+=n;pages+=(n+PAGE-1)/PAGE;}field(b,"user_break_bytes",bytes);field(b,"user_heap_pages",pages);break;}
+ case 16:{uint live=0;for(int j=0;j<NP;j++)live+=!!procs[j].state;field(b,"processes",live);}field(b,"process_slots",NP);field(b,"per_process_fds",NF);field(b,"open_descriptions",NOPEN);field(b,"pipe_capacity_bytes",PAGE);field(b,"managed_frames",limit);fsstats(b);break;
+	case 17: netinfo(b);break;
+	case 18:word(b,"uid 0\ngid 0\nuser root\n");break;
 	case 8:
-		field(b, "switches", switches);
+		field(b,"scheduling_decisions",schedules);		field(b, "switches", switches);
 		field(b, "ticks", ticks);
 		break;
 	case 9:
@@ -203,6 +213,7 @@ int info(int id, int pid, char *s, int cap)
 		break;
 	case 11:
 		word(b, "cons vga-serial\nkbd i8042\nserial com1\nnull discard\nzero fill\n");
+		if(ethernet)word(b,"ether0 rtl8139\n");
 		if (mounted)
 			word(b, "storectl ata-pio\n");
 		break;

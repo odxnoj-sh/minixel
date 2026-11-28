@@ -77,7 +77,7 @@ uint *page(void)
 void release(void *p)
 {
 	uint i = (uint)p / PAGE;
-	if (i >= limit || !bit(busy, i))
+	if (((uint)p & (PAGE-1)) || i >= limit || !bit(avail,i) || !bit(busy, i))
 		panic("bad frame release");
 	set(busy, i, 0);
 	used--;
@@ -152,4 +152,13 @@ int ustr(uint a, char *d, int cap)
 			return 0;
 	}
 	return -1;
+}
+int grow(int delta){
+ uint old=cur->brkend,top=TOP-17*PAGE;
+ if(delta<0?0u-(uint)delta>old-cur->brkbase:(uint)delta>top-old)return -1;
+ uint end=old+delta,lo=(old+4095)&~4095u,hi=(end+4095)&~4095u;
+ uint va=lo;for(;va<hi;va+=PAGE)if(map(cur,va,1)<0)break;
+ int failed=va<hi;if(failed){hi=lo;lo=va;}
+ for(va=hi;va<lo;va+=PAGE){uint*pte=&cur->pt[(va-BASE)/PAGE];uint v=*pte;*pte=0;asm volatile("invlpg (%0)"::"r"(va):"memory");release((void*)(v&~4095u));}
+ if(failed)return -1;cur->brkend=end;return old;
 }

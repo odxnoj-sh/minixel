@@ -148,3 +148,19 @@ int run(char **av, char **ev)
 	}
 	return -1;
 }
+struct chunk {uint bytes;int free;struct chunk*next;} __attribute__((aligned(8)));
+static struct chunk*heap;
+void *sbrk(int delta){return (void*)S(SBRK,delta,0,0);}
+void *malloc(uint n){
+ if(!n||n>0x3ffff0)return 0;n=(n+7)&~7u;struct chunk**link=&heap;
+ while(*link){struct chunk*c=*link;if(c->free&&c->bytes>=n){if(c->bytes>=n+sizeof(*c)+8){struct chunk*t=(void*)((char*)(c+1)+n);*t=(struct chunk){c->bytes-n-sizeof(*c),1,c->next};c->next=t;c->bytes=n;}c->free=0;return c+1;}link=&c->next;}
+ struct chunk*c=sbrk(n+sizeof(*c));if(c==(void*)-1)return 0;*c=(struct chunk){n,0,0};*link=c;return c+1;
+}
+void free(void*p){
+ if(!p)return;struct chunk*c=(struct chunk*)p-1;c->free=1;
+ for(struct chunk**link=&heap;*link;link=&(*link)->next){c=*link;if(!c->free)continue;
+ while(c->next&&c->next->free&&(char*)(c+1)+c->bytes==(char*)c->next){c->bytes+=sizeof(*c)+c->next->bytes;c->next=c->next->next;}
+ if(!c->next&&(char*)(c+1)+c->bytes==sbrk(0)){uint size=c->bytes+sizeof(*c);if(sbrk(-(int)size)!=(void*)-1)*link=0;break;}}
+}
+void *calloc(uint count,uint size){if(size&&count>0xffffffffu/size)return 0;uint n=count*size;char*p=malloc(n);if(p)for(uint i=0;i<n;i++)p[i]=0;return p;}
+void *realloc(void*p,uint size){if(!p)return malloc(size);if(!size){free(p);return 0;}struct chunk*c=(struct chunk*)p-1;if(c->bytes>=size)return p;char*q=malloc(size);if(q){for(uint i=0;i<c->bytes;i++)q[i]=((char*)p)[i];free(p);}return q;}

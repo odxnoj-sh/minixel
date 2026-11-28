@@ -19,3 +19,13 @@ established public redistribution permission.
 
 Next
 Stabilization of malformed inputs, resource exhaustion and power loss.
+
+0.2
+Added guarded frame release, transactional sbrk, native heap allocation,
+event-driven blocking, live heap and scheduler information, hexadecimal
+maps, /proc/self, trace formatting and exact summary counts. Added shell
+stdin scripts, brace expansion, script arguments, RTC and native utilities.
+RTL8139, Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS and outbound TCP
+operate through /net. USB and Android tethering remain deferred.
+QEMU networking was exercised at 8 MiB with local DNS, echo and HTTP
+servers. See dist/test-results.json for the final regression results.

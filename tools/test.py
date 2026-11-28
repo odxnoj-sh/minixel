@@ -6,9 +6,9 @@ results=[]
 def sha(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 class Guest:
-    def __init__(self,temp,ram=16,disk=None):
+    def __init__(self,temp,ram=16,disk=None,network=False):
         self.qpath=Path(temp)/'qmp'
-        self.p=subprocess.Popen(['qemu-system-i386','-accel','tcg','-cpu','pentium3','-m',str(ram)+'M','-cdrom',str(iso),'-boot','d','-display','none','-monitor','none','-serial','stdio','-no-reboot','-qmp',f'unix:{self.qpath},server=on,wait=off']+(['-drive',f'file={disk},format=raw,if=ide,index=0'] if disk else []),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        self.p=subprocess.Popen(['qemu-system-i386','-accel','tcg','-cpu','pentium3','-m',str(ram)+'M','-cdrom',str(iso),'-boot','d','-display','none','-monitor','none','-serial','stdio','-no-reboot','-qmp',f'unix:{self.qpath},server=on,wait=off']+(['-netdev','user,id=lan','-device','rtl8139,netdev=lan'] if network else ['-nic','none'])+(['-drive',f'file={disk},format=raw,if=ide,index=0'] if disk else []),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         self.sock=socket.socket(socket.AF_UNIX)
         for i in range(100):
             try:self.sock.connect(str(self.qpath));break
@@ -25,7 +25,7 @@ class Guest:
             if 'error' in msg:raise RuntimeError(msg)
             if 'return' in msg:return msg['return']
     def prompt(self):
-        out=b'';limit=time.monotonic()+10
+        out=b'';limit=time.monotonic()+20
         while not out.endswith(b'# '):
             remain=limit-time.monotonic()
             if remain<=0 or not select.select([self.p.stdout],[],[],remain)[0]:raise RuntimeError('prompt timeout '+repr(out[-300:]))
@@ -75,7 +75,7 @@ def keyboard():
                 row=(row<<1)|bool(max(pixels[i:i+3]))
             expect(row,glyphs[(ord(ch)-32)*16+y])
 def namespace():
-    for path,names in [('/',('bin','dev','etc','home','kern','proc','tmp','usr')),('/bin',tuple(p.name for p in Path('build/bin').iterdir())),('/dev',('cons','null','zero','kbd','serial')),('/kern',('arch','boot','cpu','devices','files','frames','hostname','interrupts','memory','scheduler','storage','syscalls','trace','tracectl','uptime','version'))]:
+    for path,names in [('/',('bin','dev','etc','home','kern','proc','tmp','usr')),('/bin',tuple(p.name for p in Path('build/bin').iterdir())),('/dev',('cons','null','zero','kbd','serial')),('/kern',('arch','boot','cpu','devices','files','frames','hostname','interrupts','memory','scheduler','storage','syscalls','trace','tracectl','uptime','version','power','rtc','heap','identity','limits','tracesummary','network'))]:
         expect(set(g.cmd('ls '+path).splitlines()),set(names))
     procs=g.cmd('ls /proc').splitlines()
     assert '1' in procs and '2' in procs and len(procs)==3
@@ -95,8 +95,8 @@ def fetch():
     for row,line in zip(full,logo.splitlines()):assert row.startswith(line)
     includes('\n'.join(full),'root@minixel','i686','/bin/sh')
 def tracing():
-    t=g.cmd('trace /bin/ls /');includes(t,'bin\n','syscall_enter readdir','syscall_exit readdir 1 ','syscall_exit readdir 0 ',' exec ',' exit ')
-    t=g.cmd('trace /bin/ls /missing');includes(t,'syscall_exit stat -1 ')
+    t=g.cmd('trace -r /bin/ls /');includes(t,'bin\n','syscall_enter readdir','syscall_exit readdir 1 ','syscall_exit readdir 0 ',' exec ',' exit ')
+    t=g.cmd('trace -r /bin/ls /missing');includes(t,'syscall_exit stat -1 ')
 def text():
     expect(g.cmd("printf 'b\\na\\na\\n' > /tmp/lines; sort /tmp/lines | uniq"),'a\nb\n')
     expect(g.cmd('grep -n a /tmp/lines | tail -n 1'),'3:a\n')
@@ -147,6 +147,12 @@ try:
             test('trace real syscall entry, success, EOF and failure',tracing)
             test('fetch modes, original artwork and runtime fields',fetch)
             cmdtest('ring 3, isolation faults, blocked pipe, preemption, process lifetime, frame reclamation, fd snapshots, kill and malformed ELF','check','CPL3 protection fork wait allocation reclamation snapshots descriptors preemption kill ELF validation passed\n')
+            cmdtest('heap allocation, cross-page access and physical exhaustion rollback','check heap','heap and OOM rollback passed\n')
+            cmdtest("shell stdin, brace expansion and native identity", "export V=ok; echo 'echo ${V}' | sh; whoami", "ok\nroot\n")
+            test('trace summary and concise result',lambda:includes(g.cmd('trace -s true; trace true'),'exec 1','exec('))
+            test('process self and RTC',lambda:includes(g.cmd('cat /proc/self/maps; date'),'0x40000000','-'))
+        from nettest import network
+        test('8 MiB RTL8139 DHCP, ARP, IPv4, ICMP, UDP DNS, TCP echo, HTTP, timeout and slot reclamation',lambda:network(Guest,tmp,expect,includes))
         test('8 MiB boots, explicit commits, hardlink restore, damaged-bank fallback and unrecognized disk protection',persist)
 except Exception as e:
     error=e;traceback.print_exc()
