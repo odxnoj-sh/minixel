@@ -29,3 +29,8 @@ RTL8139, Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS and outbound TCP
 operate through /net. USB and Android tethering remain deferred.
 QEMU networking was exercised at 8 MiB with local DNS, echo and HTTP
 servers. See dist/test-results.json for the final regression results.
+
+0.2.1
+Packaged ls, ping, uname and httpget manuals. Added shell pathname expansion,
+counted ICMP measurement, numeric routes, labeled interface state and
+binary HTTP output. Public release packages omit the local mascot.

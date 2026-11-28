@@ -35,7 +35,7 @@ static int add(char *s, int n, const char *t)
 }
 
 struct chan {
-	int clone, ctl, fd;
+	int clone, ctl, fd;char status[80];
 };
 static void done(struct chan *c)
 {
@@ -62,7 +62,7 @@ static int dial(struct chan *c, const char *proto, const char *ip, const char *p
 		goto fail;
 	id[n - 1] = 0;
 	join(dir, 60, root, id);
-	join(p, 80, dir, "ctl");
+	join(c->status,80,dir,"status");join(p, 80, dir, "ctl");
 	c->ctl = open(p, WR);
 	if (c->ctl < 0 || put(c->ctl, cmd) < 0)
 		goto fail;
@@ -243,21 +243,19 @@ static int resolve(const char *name, const char *server, char *result)
 }
 
 #define CMD(x) static int __attribute__((unused)) u_##x(int ac,char**av)
-CMD(ifconfig)
-{
-	if (ac == 1)
-		return show("/net/ether0/addr") || show("/net/ip");
-	if (ac != 3)
-		return 2;
-	char s[64] = "";
-	return add(s, 64, av[1]) || add(s, 64, " ") || add(s, 64, av[2]) || set("/net/ip", s);
+static int failure(const char*s,int rc){put(2,s);put(2,"\n");return rc;}
+static int address(char*ip,char**mask){if(get("/net/ip",ip,64)<0)return -1;char*p=ip;while(*p&&*p!=' ')p++;if(!*p)return -1;*p++=0;*mask=p;return 0;}
+CMD(ifconfig){
+ if(ac==1){char ip[64],*mask,mac[32],state[64];if(address(ip,&mask)||get("/net/ether0/addr",mac,32)<0||get("/net/ether0/status",state,64)<0)return failure("ifconfig: interface unavailable",1);
+ put(1,"ether0\n  ether ");put(1,mac);put(1,"\n  inet ");put(1,ip);put(1," netmask ");put(1,mask);put(1,"\n  ");put(1,state);put(1,"\n");return 0;}
+ if(ac!=3)return failure("usage: ifconfig [address mask]",2);char s[64]="";if(add(s,64,av[1])||add(s,64," ")||add(s,64,av[2])||set("/net/ip",s))return failure("ifconfig: invalid configuration or interface unavailable",1);return 0;
 }
-
-CMD(route)
-{
-	return ac == 1 ? show("/net/route") : ac == 2 ? set("/net/route", av[1]) : 2;
+CMD(route){
+ if(ac==2&&eq(av[1],"-n")){char ip[64],*mask,gw[32];if(address(ip,&mask)||get("/net/route",gw,32)<0)return failure("route: interface unavailable",1);
+ put(1,"Destination Gateway Netmask Interface\n");if(!eq(gw,"0.0.0.0")){put(1,"0.0.0.0 ");put(1,gw);put(1," 0.0.0.0 ether0\n");}
+ if(!eq(ip,"0.0.0.0")){char*q=ip,*m=mask;for(int i=0;i<4;i++){uint a=0,b=0;while(*q>='0'&&*q<='9')a=a*10+*q++-'0';while(*m>='0'&&*m<='9')b=b*10+*m++-'0';number(1,a&b);if(i<3){put(1,".");q++;m++;}}put(1," 0.0.0.0 ");put(1,mask);put(1," ether0\n");}return 0;}
+ if(ac==1)return show("/net/route")?failure("route: interface unavailable",1):0;if(ac!=2||!ipstr(av[1]))return failure("usage: route [-n | gateway]",2);return set("/net/route",av[1])?failure("route: cannot set gateway",1):0;
 }
-
 CMD(netstat)
 {
 	(void) ac;
@@ -294,24 +292,17 @@ CMD(host)
 	return 0;
 }
 
-CMD(ping)
-{
-	char ip[16], reply[32];
-	if (ac != 2 || resolve(av[1], 0, ip))
-		return 1;
-	struct chan c;
-	if (dial(&c, "icmp", ip, "1"))
-		return 1;
-	int ok = write(c.fd, "minixel", 7) == 7 && read(c.fd, reply, sizeof(reply)) == 15;
-	if (ok) {
-		put(1, "reply from ");
-		put(1, ip);
-		put(1, "\n");
-	}
-	done(&c);
-	return !ok;
+CMD(ping){
+ int count=1;if(ac==4&&eq(av[1],"-c"))count=integer(av[2]);else if(ac!=2)count=0;
+ if(count<1||count>65535)return failure("usage: ping [-c 1..65535] host",2);
+ char ip[16];if(resolve(av[ac-1],0,ip))return failure("ping: cannot resolve host",1);
+ struct chan c;if(dial(&c,"icmp",ip,"1"))return failure("ping: cannot open ICMP connection",1);
+ uchar payload[56]={0},reply[64];int sent=0,received=0;
+ for(int i=0;i<count;i++){if(i)S(SLEEP,100,0,0);if(write(c.fd,payload,sizeof(payload))!=sizeof(payload)){failure("ping: send failed",1);break;}sent++;int n=read(c.fd,reply,sizeof(reply));
+ if(n<8){failure("ping: no echo reply",1);continue;}received++;number(1,n);put(1," bytes from ");put(1,ip);put(1," icmp_seq=");number(1,u16(reply+6));
+ char state[80];if(get(c.status,state,80)>0){char*p=state;while(*p){char*line=p;while(*p&&*p!='\n')p++;if(*p)*p++=0;if(line[0]=='t'&&len(line)>4){put(1," ttl=");put(1,line+4);}else if(line[0]=='r'&&len(line)>10){int t=integer(line+10);put(1,t?" time=":" time<");number(1,t?t*10:10);put(1," ms");}}}put(1,"\n");}
+ done(&c);number(1,sent);put(1," packets transmitted, ");number(1,received);put(1," received");if(sent){put(1,", ");number(1,100*(sent-received)/sent);put(1,"% packet loss");}put(1,"\n");return !received;
 }
-
 CMD(nc)
 {
 	char ip[16];
@@ -325,20 +316,34 @@ CMD(nc)
 	return r;
 }
 
+static int prefix(const char*s,const char*t){while(*t){int a=*s++,b=*t++;if(a>='A'&&a<='Z')a+=32;if(a!=b)return 0;}return 1;}
+static int response(int fd,int include,const char*file){
+ char header[8192],data[1024];int h=0,n=0,k=0;
+ while(h<4||header[h-4]!='\r'||header[h-3]!='\n'||header[h-2]!='\r'||header[h-1]!='\n'){
+ if(k==n){n=read(fd,data,sizeof(data));k=0;if(n<=0)return 1;}if(h==8191||data[k]==0)return 1;header[h++]=data[k++];}
+ header[h]=0;if(h<16||(!prefix(header,"http/1.0 ")&&!prefix(header,"http/1.1 "))||header[9]!='2'||header[10]<'0'||header[10]>'9'||header[11]<'0'||header[11]>'9')return 1;
+ int total=-1;char*p=header;while(*p){char*line=p;while(*p&&*p!='\r')p++;if(*p!='\r'||p[1]!='\n')return 1;*p=0;
+ if(prefix(line,"content-length:")){char*v=line+15;while(*v==' '||*v=='\t')v++;int size=integer(v);if(size<0||(total>=0&&total!=size))return 1;total=size;}
+ if(prefix(line,"transfer-encoding:"))return 1;*p='\r';p+=2;}
+ int out=file?open(file,WR|CREATE|TRUNC):1;if(out<0)return 1;int bad=include&&send(out,header,h)<0;
+ while(!bad){int m=n-k;if(total>=0&&m>total)m=total;if(send(out,data+k,m)<0){bad=1;break;}if(total>=0){total-=m;if(!total)break;}n=read(fd,data,sizeof(data));k=0;if(n<=0){bad=n<0||total>0;break;}}
+ if(file)close(out);return bad;
+}
 CMD(httpget)
 {
-	if (ac != 2)
-		return 2;
+	int headers=0,i=1;char *file=0;
+ while(i<ac-1){if(eq(av[i],"-i"))headers=1;else if(eq(av[i],"-o")&&i+2<ac)file=av[++i];else return failure("usage: httpget [-i] [-o file] http://host/path",2);i++;}
+ if(i!=ac-1)return failure("usage: httpget [-i] [-o file] http://host/path",2);
 	const char *scheme = "http://";
-	char *s = av[1];
+	char *s = av[i];
 	while (*scheme)
 		if (*scheme++ != *s++)
-			return 2;
+			return failure("httpget: invalid plain HTTP URL",2);
 	char host[128], port[8] = "80", ip[16];
 	int n = 0;
 	while (*s && *s != '/' && *s != ':') {
 		if (n == 127 || *s < 33)
-			return 2;
+			return failure("httpget: invalid plain HTTP URL",2);
 		host[n++] = *s++;
 	}
 	host[n] = 0;
@@ -347,27 +352,28 @@ CMD(httpget)
 		n = 0;
 		while (*s >= '0' && *s <= '9') {
 			if (n == 5)
-				return 2;
+				return failure("httpget: invalid plain HTTP URL",2);
 			port[n++] = *s++;
 		}
 		port[n] = 0;
 		if (!n)
-			return 2;
+			return failure("httpget: invalid plain HTTP URL",2);
 	}
 	if (*s && *s != '/')
-		return 2;
+		return failure("httpget: invalid plain HTTP URL",2);
 	for (char *p = s; *p; p++)
 		if (*p < 33)
-			return 2;
+			return failure("httpget: invalid plain HTTP URL",2);
 	if (resolve(host, 0, ip))
-		return 1;
+		return failure("httpget: cannot resolve or connect",1);
 	struct chan c;
 	if (dial(&c, "tcp", ip, port))
-		return 1;
+		return failure("httpget: cannot resolve or connect",1);
 	int r = put(c.fd, "GET ") || put(c.fd, *s ? s : "/") || put(c.fd, " HTTP/1.0\r\nHost: ")
-	    || put(c.fd, host) || put(c.fd, "\r\nConnection: close\r\n\r\n") || stream(c.fd, 1);
+	    || put(c.fd, host) || put(c.fd, "\r\nConnection: close\r\n\r\n") ;
+ if(!r)r=response(c.fd,headers,file);
 	done(&c);
-	return !!r;
+	return r?failure("httpget: request, response or output failed",1):0;
 }
 
 CMD(telnet)

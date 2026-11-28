@@ -6,6 +6,7 @@ struct token {
 	int op;
 };
 static char pool[3072], vars[20][128], *environment[21];
+static unsigned char pattern[sizeof(pool)];
 static int nv, status;
 static int scriptfd=-1,scriptargc;static char**scriptargv;
 static int operator(char c)
@@ -77,7 +78,7 @@ static int tokens(char **src, struct token *t, int *end)
 		t[n++] = (struct token) { d, 0 };
 		int quote = 0;
 		while (*s && (quote || (*s != ' ' && *s != '\t' && !operator(*s)))) {
-			char c = *s++;
+			char c = *s++;int expand=!quote;
 			if (!quote && (c == '\'' || c == '"')) {
 				quote = c;
 				continue;
@@ -87,6 +88,7 @@ static int tokens(char **src, struct token *t, int *end)
 				continue;
 			}
 			if (c == '\\' && quote != '\'') {
+ expand=0;
 				if (!*s)
 					return -1;
 				if(quote!='"'||*s=='"'||*s=='\\'||*s=='$')c = *s++;
@@ -119,13 +121,13 @@ static int tokens(char **src, struct token *t, int *end)
 					while (*v) {
 						if (d >= limit)
 							return -1;
-						*d++ = *v++;
+						pattern[d-pool]=!quote&&(*v=='*'||*v=='?');*d++ = *v++;
 					}
 				continue;
 			}
 			if (d >= limit)
 				return -1;
-			*d++ = c;
+			pattern[d-pool]=expand&&(c=='*'||c=='?');*d++ = c;
 		}
 		if (quote || d >= limit)
 			return -1;
@@ -139,7 +141,7 @@ static int tokens(char **src, struct token *t, int *end)
 }
 
 struct cmd {
-	char *av[21], *in, *out;
+	char *av[97], *in, *out;
 	int append;
 };
 static int builtin(char **v)
@@ -176,16 +178,41 @@ static int redir(struct cmd *c)
 	return 0;
 }
 
+static char paths[8192];static int pathused;
+static int matches(const char *p,const char *end,const char *s){
+ const char *star=0,*again=0;
+ while(*s){if(p<end&&pattern[p-pool]&&*p=='*'){star=++p;again=s;continue;}
+ if(p<end&&((pattern[p-pool]&&*p=='?')||*p==*s)){p++;s++;continue;}
+ if(!star)return 0;p=star;s=++again;}
+ while(p<end&&pattern[p-pool]&&*p=='*')p++;return p==end;
+}
+static int expandpath(char **av,int *argc,char *path,int used,const char *pat,int depth){
+ if(depth>=20)return -1;
+ if(!*pat){struct stat st;if(stat(path,&st)<0)return 0;
+ if(*argc==96||pathused+used+1>(int)sizeof(paths))return -1;
+ char *d=paths+pathused;av[(*argc)++]=d;pathused+=used+1;for(int i=0;i<=used;i++)d[i]=path[i];return 0;}
+ const char *end=pat;int wild=0;while(*end&&*end!='/'){wild|=pattern[end-pool];end++;}
+ if(!wild){int n=end-pat+(*end=='/');if(n+used>=192)return -1;for(int j=0;j<n;j++)path[used+j]=pat[j];path[used+n]=0;return expandpath(av,argc,path,used+n,pat+n,depth+1);}
+ path[used]=0;int fd=open(used?path:".",RD);if(fd<0)return 0;
+ struct dirent d;int r=0;while(readdir(fd,&d)>0){if((d.name[0]=='.'&&*pat!='.')||!matches(pat,end,d.name))continue;
+ int n=len(d.name);if(used+n+2>192){r=-1;break;}for(int j=0;j<n;j++)path[used+j]=d.name[j];if(*end)path[used+n++]='/';path[used+n]=0;
+ if(expandpath(av,argc,path,used+n,end+!!*end,depth+1)<0){r=-1;break;}}
+ close(fd);return r;
+}
+static int globword(char **av,int *argc,char *s){
+ int wild=0,first=*argc;for(char*p=s;*p;p++)wild|=pattern[p-pool];
+ if(wild){char path[192]={0};if(expandpath(av,argc,path,0,s,0)<0)return -1;}
+ if(*argc==first){if(first==96)return -1;av[(*argc)++]=s;}
+ for(int i=first+1;i<*argc;i++){char*p=av[i];int j=i;while(j>first&&cmp(av[j-1],p)>0){av[j]=av[j-1];j--;}av[j]=p;}return 0;
+}
 static int pipeline(struct token *t, int n)
 {
 	struct cmd cmds[STAGES] = { 0 };
-	int k = 0, a = 0;
+	int k = 0, a = 0;pathused=0;
 	for (int i = 0; i < n; i++) {
 		struct cmd *c = cmds + k;
 		if (!t[i].op) {
-			if (a == 20)
-				return 2;
-			c->av[a++] = t[i].s;
+			if(globword(c->av,&a,t[i].s)<0){put(2,"sh: expansion too large\n");return 2;}
 		} else if (t[i].op == '|') {
 			if (!a || ++k == STAGES)
 				return 2;

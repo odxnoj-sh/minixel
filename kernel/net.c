@@ -159,7 +159,7 @@ struct conn {
 	struct pbuf *pending;
 	uint offset;
 	ip_addr_t peer;
-	ushort port, seq;
+	ushort port, seq;uint senttick,rtt,ttl;
 };
 static struct conn con[NETSLOTS];
 static void received(void *arg, struct udp_pcb *u, struct pbuf *p, const ip_addr_t *ip, u16_t port)
@@ -236,10 +236,11 @@ static u8_t echo(void *arg, struct raw_pcb *r, struct pbuf *p, const ip_addr_t *
 	if (off < 20 || pbuf_copy_partial(p, h, 8, off) != 8 || h[0] || h[1] || h[4] != 0x4d
 	    || h[5] != (uint) (c - con) || ((uint) h[6] * 256 + h[7]) != c->seq)
 		return 0;
+	uint ttl=pbuf_get_at(p,8);
 	if (pbuf_remove_header(p, off))
 		return 0;
-	if (!inet_chksum_pbuf(p) && !c->pending)
-		c->pending = p;
+	if (!inet_chksum_pbuf(p) && !c->pending){c->ttl=ttl;c->rtt=ticks-c->senttick;
+		c->pending = p;}
 	else
 		pbuf_free(p);
 	wakeio();
@@ -459,7 +460,7 @@ static int data(struct conn *c, int wr, char *d, uint n)
 			q[0] = 8;
 			q[4] = 0x4d;
 			q[5] = c - con;
-			c->seq++;
+			c->senttick=ticks;c->seq++;
 			q[6] = c->seq >> 8;
 			q[7] = c->seq;
 			*(ushort *) (q + 2) = inet_chksum(q, n + 8);
@@ -546,6 +547,7 @@ int netio(int id, int slot, int wr, char *d, uint n, int *pos)
 		addr(&b, dns_getserver(0));
 	else if (id >= NTCP && id <= NICMP)
 		num(&b, slot);
+	else if(f==NSTATE&&c->kind==NICMP&&c->ttl){field(&b,"ttl",c->ttl);field(&b,"rtt_ticks",c->rtt);}
 	else if (f == NSTATE || f == NCTL)
 		word(&b,
 		     c->state < 0 ? "error" : c->state == 0 ? "idle" : c->state ==

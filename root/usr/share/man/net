@@ -1,8 +1,8 @@
 dhclient requests an IPv4 lease. ifconfig ADDRESS MASK configures static
 IPv4. route GATEWAY sets the default route. Write a resolver to /net/dns.
-host NAME [SERVER!PORT] resolves an IPv4 address. ping HOST sends one
+host NAME [SERVER!PORT] resolves an IPv4 address. ping [-c count] HOST sends an
 echo request. nc HOST PORT sends stdin, half-closes, then prints replies.
-httpget http://HOST[:PORT]/PATH prints HTTP response headers and body.
+httpget http://HOST[:PORT]/PATH writes the response body; -i includes headers.
 Open /net/tcp/clone or /net/udp/clone and read the slot number. Keep the
 descriptor open while opening SLOT/ctl and SLOT/data. Write connect IP!PORT
 to ctl. TCP connects asynchronously. Data I/O blocks with a 10 s inactivity

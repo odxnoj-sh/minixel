@@ -3,8 +3,8 @@ MINIXEL i386 ABI
 ELF32 ET_EXEC, little endian, EM_386. Load segments must have disjoint
 page ranges. The entry must lie in executable file-backed text. At entry
 ESP points to three 32-bit words, argc, argv and envp. Both vectors
-end in a null pointer. Each vector holds up to 20 strings of at most
-127 bytes each. Display arguments collectively fit 512 bytes.
+end in a null pointer. Each vector holds up to 96 strings of at most
+127 bytes each. Display arguments collectively fit 1536 bytes.
 
 System calls use int 0x80. EAX holds the number. EBX, ECX and EDX hold
 the arguments in order. EAX returns a signed result. Other general

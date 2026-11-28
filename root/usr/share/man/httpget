@@ -1,0 +1,4 @@
+httpget [-i] [-o file] http://host[:port]/path
+Write the binary response body to stdout or file. -i includes HTTP response
+headers. The client requests HTTP/1.0. Unsupported transfer encodings,
+truncated Content-Length responses and unsuccessful HTTP status codes fail.

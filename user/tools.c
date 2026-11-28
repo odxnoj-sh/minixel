@@ -1005,7 +1005,7 @@ CMD(id){(void)ac;(void)av;return show("/kern/identity");}
 CMD(tty){(void)ac;(void)av;if(!S(ISATTY,0,0,0)){put(1,"not a tty\n");return 1;}put(1,"/dev/cons\n");return 0;}
 CMD(date){(void)ac;(void)av;return show("/kern/rtc");}
 CMD(clear){(void)ac;(void)av;return put(1,"\f")<0;}
-CMD(man){char path[96];if(ac!=2)return 2;for(char*p=av[1];*p;p++)if(*p=='/')return 2;return join(path,96,"/usr/share/man",av[1])||show(path);}
+CMD(man){char path[96];if(ac!=2){put(2,"usage: man topic\n");return 2;}int valid=1;for(char*p=av[1];*p;p++)if(*p=='/')valid=0;if(valid&&join(path,96,"/usr/share/man",av[1])==0&&!show(path))return 0;put(2,"man: no entry for ");put(2,av[1]);nl();return 1;}
 CMD(yes){while(1){if(ac==1){if(put(1,"y\n")<0)return 1;}else if(u_echo(ac,av))return 1;}}
 CMD(strings){int f=ac>1?open(av[1],RD):0;char b[256],first[4];int r,k=0;while((r=read(f,b,256))>0)for(int i=0;i<r;i++){char c=b[i];if(c>=32&&c<127){if(k<4){first[k++]=c;if(k==4)send(1,first,4);}else send(1,&c,1);}else{if(k==4)nl();k=0;}}if(k==4)nl();return r<0;}
 CMD(more){if(!S(ISATTY,1,0,0))return u_cat(ac,av);int f=ac>1?open(av[1],RD):0,k=open("/dev/cons",RD),rows=0;char b;int r;while((r=read(f,&b,1))>0){send(1,&b,1);if(b=='\n'&&++rows==23){put(1,"--More--");char key;if(read(k,&key,1)!=1||key=='q')return 0;put(1,"\r        \r");rows=0;}}return r<0;}

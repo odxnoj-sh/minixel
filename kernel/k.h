@@ -5,7 +5,7 @@
 #define NP 24
 #define NF 24
 #define NOPEN 128
-#define MAXARG 20
+#define MAXARG 96
 #define MAXSTR 128
 #define PATH 192
 struct frame {
@@ -17,7 +17,7 @@ struct proc {
 	uint brkbase, brkend;
 	uint ticks, switches, wake, *pd, *pt;
 	struct frame *f;
-	char name[32], args[512];
+	char name[32], args[1536];
 	uint stack[1536];
 };
 extern struct proc procs[NP], *cur;
