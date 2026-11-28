@@ -41,3 +41,4 @@ void word(struct buf*,const char*); void num(struct buf*,uint); void field(struc
 void fsstats(struct buf*); void fdinfo(struct buf*,struct proc*);
 int procdir(int);void unproc(int);void rootfds(struct proc*);
 extern const char *knames[],*pnames[];
+void tracefork(int);void traceend(int);

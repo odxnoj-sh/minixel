@@ -11,6 +11,8 @@ start:
  mov $0x7c00,%sp
  sti
  mov %dl,drive
+ mov $3,%ax
+ int $0x10
  mov $0x5000,%di
  xor %ebx,%ebx
  xor %bp,%bp

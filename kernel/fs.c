@@ -12,7 +12,7 @@ static int procroot,cons;
 const char *knames[]={"version","arch","hostname","boot","cpu","uptime","memory","frames","scheduler","interrupts","syscalls","devices","files","trace","tracectl",0};
 const char *pnames[]={"status","stat","maps","fd","cmdline",0};
 static int entry(int dir,const char*s){for(int i=0;i<ND;i++)if(names[i].ino&&names[i].dir==dir&&eq(names[i].name,s))return i;return -1;}
-static int parent(int dir){if(dir==1)return 1;for(int i=0;i<ND;i++)if(names[i].ino==dir)return names[i].dir;return 0;}
+static int parent(int dir){if(dir==1)return 1;for(int i=0;i<ND;i++)if(names[i].ino==dir)return names[i].dir;return nodes[dir].pid?procroot:0;}
 static int attach(int dir,int node,const char*s){
  if(!*s||eq(s,".")||eq(s,"..")||len(s)>=32||entry(dir,s)>=0)return -1;
  for(int i=0;i<ND;i++)if(!names[i].ino){names[i].ino=node;names[i].dir=dir;copy(names[i].name,s,32);nodes[node].links++;return node;}
@@ -97,7 +97,7 @@ static int transfer(struct file*f,int wr,char*d,uint size){
  memcpy(n->pages[j]+k,d+done,m);done+=m;f->pos+=m;if(f->pos>n->size)n->size=f->pos;}return done?(int)done:-1;
 }
 void fdinfo(struct buf*b,struct proc*p){for(int i=0;i<NF;i++)if(p->fd[i]>=0){num(b,i);word(b," inode ");num(b,files[p->fd[i]].node);word(b," offset ");num(b,files[p->fd[i]].pos);word(b,"\n");}}
-void fsstats(struct buf*b){int n=0,o=0;for(int i=1;i<NN;i++)n+=!!nodes[i].type;for(int i=0;i<NOPEN;i++)o+=!!files[i].refs;field(b,"inodes",n);field(b,"open_files",o);}
+void fsstats(struct buf*b){int n=0,o=0,blocks=0;uint bytes=0;for(int i=1;i<NN;i++){n+=!!nodes[i].type;if(nodes[i].type==REG){bytes+=nodes[i].size;for(int j=0;j<PAGES;j++)blocks+=!!nodes[i].pages[j];}}for(int i=0;i<NOPEN;i++)o+=!!files[i].refs;field(b,"inodes",n);field(b,"open_files",o);field(b,"inode_capacity",NN-1);field(b,"regular_bytes",bytes);field(b,"regular_ram_pages",blocks);field(b,"available_pages",usable-used);field(b,"page_size",PAGE);}
 int fsop(int op,uint a,uint b,uint c){
  char path[PATH],last[32],other[PATH];int d,i,e;
  if(op==PIPE)return pipefd(a);

@@ -26,8 +26,19 @@ static struct {ushort lo,cs;uchar zero,attr;ushort hi;} idt[256];
 extern uint vectors[];
 void kstack(uint a){tss[1]=a;}
 char cpu[16];uint signature;
+static void kbdwait(void){for(int i=0;i<100000;i++)if(!(in(0x64)&2))return;panic("i8042 busy");}
+static int kbdbyte(void){for(int i=0;i<100000;i++)if(in(0x64)&1)return in(0x60);return -1;}
+static void keyboard(void){
+ kbdwait();out(0x64,0xad);
+ for(int i=0;i<32&&(in(0x64)&1);i++)in(0x60);
+ kbdwait();out(0x64,0x20);int cfg=kbdbyte();if(cfg<0)panic("i8042 configuration");
+ kbdwait();out(0x64,0x60);kbdwait();out(0x60,(cfg|0x41)&~0x10);
+ kbdwait();out(0x64,0xae);kbdwait();out(0x60,0xf4);if(kbdbyte()!=0xfa)panic("keyboard enable");
+}
 void hw(void){
  out(0x3f9,0);out(0x3fb,128);out(0x3f8,1);out(0x3f9,0);out(0x3fb,3);out(0x3fa,0xc7);out(0x3fc,11);
+ out(0x3ff,0x5a);if(in(0x3ff)!=0x5a){screen[0]=0x74;asm volatile("cli");for(;;)asm volatile("hlt");}
+ keyboard();
  for(int i=0;i<2000;i++)screen[i]=0x720;
  uint a=(uint)tss;
  uint *g=(void*)&gdt[5];g[0]=103|(a<<16);g[1]=(a&0xff000000)|0x8900|((a>>16)&255);

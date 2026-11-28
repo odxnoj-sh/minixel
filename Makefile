@@ -37,7 +37,7 @@ build/vectors.o: tools/vectors.py | build
 	$(AS) --32 build/vectors.s -o $@
 build/root.o: build/root
 	$(LD) -m elf_i386 -r -b binary $< -o $@
-PROGRAMS=init sh ls cat echo pwd mkdir rmdir rm cp mv ln uname ps kill sleep uptime env true false test grep wc head tail sort uniq cut tr tee find stat du df od cmp touch chmod mem trace fetch basename dirname printf
+PROGRAMS=check init sh ls cat echo pwd mkdir rmdir rm cp mv ln uname ps kill sleep uptime env true false test grep wc head tail sort uniq cut tr tee find stat du df od cmp touch chmod mem trace fetch basename dirname printf
 BINS=$(addprefix build/bin/,$(PROGRAMS))
 build/root: $(BINS) tools/root.py $(shell find root -type f)
 	python3 tools/root.py $@
@@ -49,9 +49,9 @@ build/crt.o: user/crt.S | build
 	$(AS) --32 $< -o $@
 build/tool-%.o: user/tools.c user/u.h abi.h | build
 	$(CC) $(CFLAGS) -DPROGRAM=u_$* -c $< -o $@
-build/bin/init build/bin/sh: build/bin/%: build/u-%.o build/u-rt.o build/crt.o user/link.ld | build/bin
+build/bin/check build/bin/init build/bin/sh: build/bin/%: build/u-%.o build/u-rt.o build/crt.o user/link.ld | build/bin
 	$(LD) -m elf_i386 -z max-page-size=16 --gc-sections -s -T user/link.ld $(filter %.o,$^) -o $@
-$(filter-out build/bin/init build/bin/sh,$(BINS)): build/bin/%: build/tool-%.o build/u-rt.o build/crt.o user/link.ld | build/bin
+$(filter-out build/bin/check build/bin/init build/bin/sh,$(BINS)): build/bin/%: build/tool-%.o build/u-rt.o build/crt.o user/link.ld | build/bin
 	$(LD) -m elf_i386 -z max-page-size=16 --gc-sections -s -T user/link.ld $(filter %.o,$^) -o $@
 build/glyph.o: font/courier.hex | build
 	python3 -c "from pathlib import Path; Path('build/font').write_bytes(bytes.fromhex(Path('$<').read_text()))"

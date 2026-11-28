@@ -3,7 +3,7 @@
 static uchar avail[FRAMES/8],busy[FRAMES/8];
 static uint pd[1024] __attribute__((aligned(4096))),pt[16][1024] __attribute__((aligned(4096)));
 uint memtotal,usable,used,limit;
-extern char bend[];
+extern char bend[],readonly_end[];
 static int bit(uchar *b,uint i){return b[i/8]&(1<<(i%8));}
 static void set(uchar *b,uint i,int v){if(v)b[i/8]|=1<<(i%8);else b[i/8]&=~(1<<(i%8));}
 struct region {unsigned long long base,size;uint type;} __attribute__((packed));
@@ -23,7 +23,7 @@ void memory(void){
  for(uint i=0;i<limit;i++){
   if(i*PAGE<(uint)bend)set(avail,i,0);
   if(bit(avail,i))usable++;
-  pt[i/1024][i%1024]=i*PAGE|3;
+  if(i)pt[i/1024][i%1024]=i*PAGE|((i*PAGE>=0x100000 && i*PAGE<(uint)readonly_end)?1:3);
   pd[i/1024]=(uint)pt[i/1024]|3;
  }
  if(!usable)panic("no usable frames");

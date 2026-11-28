@@ -20,7 +20,7 @@ static int listitem(const char*path,const char*name,int l){if(l){struct stat s;i
 CMD(ls){int l=0,a=0,i=1;while(i<ac&&av[i][0]=='-'){for(char*s=av[i]+1;*s;s++){if(*s=='l')l=1;else if(*s=='a')a=1;else return 2;}i++;}
  do{const char*path=i<ac?av[i]:".";struct stat st;if(stat(path,&st)<0)return 1;if(st.type!=DIR){if(listitem(path,path,l))return 1;}else{int f=open(path,RD);if(f<0)return 1;struct dirent d;int r;char p[192];if(a){join(p,192,path,".");listitem(p,".",l);join(p,192,path,"..");listitem(p,"..",l);}while((r=readdir(f,&d))>0){if(!a&&d.name[0]=='.')continue;if(join(p,192,path,d.name)<0||listitem(p,d.name,l))return 1;}close(f);if(r<0)return 1;}}while(++i<ac);return 0;}
 CMD(stat){struct stat s;if(ac!=2||stat(av[1],&s)<0)return 1;number(1,s.ino);put(1," ");return listitem(av[1],av[1],1);}
-CMD(mem){return show("/kern/memory");}CMD(uptime){return show("/kern/uptime");}CMD(df){return show("/kern/memory");}
+CMD(mem){return show("/kern/memory");}CMD(uptime){return show("/kern/uptime");}CMD(df){return show("/kern/files");}
 static int get(const char*path,char*b,int cap){int f=open(path,RD);if(f<0)return -1;int n=read(f,b,cap-1);close(f);if(n>=0){if(n&&b[n-1]=='\n')n--;b[n]=0;}return n;}
 CMD(uname){if(ac==2&&eq(av[1],"-m"))return show("/kern/arch");if(ac==2&&eq(av[1],"-a")){char v[64],h[64],a[64];if(get("/kern/version",v,64)<0||get("/kern/hostname",h,64)<0||get("/kern/arch",a,64)<0)return 1;put(1,v);put(1," ");put(1,h);put(1," ");put(1,a);nl();return 0;}if(ac!=1)return 2;put(1,"MINIXEL\n");return 0;}
 CMD(ps){int f=open("/proc",RD);if(f<0)return 1;put(1,"PID COMMAND\n");struct dirent d;while(readdir(f,&d)>0){char dir[64],p[96],s[512];join(dir,64,"/proc",d.name);join(p,96,dir,"cmdline");if(get(p,s,sizeof(s))>=0){put(1,d.name);put(1," ");put(1,s);nl();}}return 0;}
@@ -48,7 +48,13 @@ CMD(cmp){if(ac!=3)return 2;int x=open(av[1],RD),y=open(av[2],RD);if(x<0||y<0)ret
 CMD(basename){if(ac!=2)return 1;char*p=av[1];for(char*s=p;*s;s++)if(*s=='/'&&s[1])p=s+1;put(1,p);nl();return 0;}
 CMD(dirname){if(ac!=2)return 1;char*p=av[1],*end=0;for(char*s=p;*s;s++)if(*s=='/')end=s;if(!end)put(1,".");else send(1,p,end==p?1:end-p);nl();return 0;}
 CMD(printf){if(ac<2)return 2;int i=2;for(char*s=av[1];*s;s++){if(*s=='%'&&s[1]=='s'){put(1,i<ac?av[i++]:"");s++;}else if(*s=='%'&&s[1]=='%'){put(1,"%");s++;}else if(*s=='\\'&&s[1]=='n'){nl();s++;}else send(1,s,1);}return 0;}
-CMD(trace){if(ac<2)return 2;int p=fork();if(p<0)return 1;if(!p){int f=open("/kern/tracectl",WR);if(f<0||write(f,"self",4)!=4)exit(1);close(f);run(av+1,env);exit(127);}int s;if(wait(p,&s)<0)return 1;int f=open("/kern/tracectl",WR);if(f<0||write(f,"off",3)!=3)return 1;close(f);return show("/kern/trace")?1:s;}
+CMD(trace){
+ if(ac<2)return 2;
+ int f=open("/kern/tracectl",WR);if(f<0||write(f,"next",4)!=4){put(2,"trace: unavailable\n");return 1;}
+ int p=fork();if(!p){close(f);run(av+1,env);exit(127);}
+ int s=1;if(p>0&&wait(p,&s)>=0){if(show("/kern/trace"))s=1;}
+ if(write(f,"off",3)!=3)s=1;close(f);return s;
+}
 static char*value(char*s,const char*key){while(*s){char*p=s;int i=0;while(key[i]&&key[i]==*p)p++,i++;if(!key[i]&&*p==' '){char*v=++p;while(*p&&*p!='\n')p++;*p=0;return v;}while(*s&&*s!='\n')s++;if(*s)s++;}return 0;}
 CMD(fetch){int no=ac==2&&eq(av[1],"-n"),only=ac==2&&eq(av[1],"-l");if(ac>1&&!no&&!only)return 2;if(only){int f=open("/usr/share/misc/mascot",RD);return f<0?0:stream(f,1);}
  char host[64],vers[64],arch[32],cpu[128],up[96],mem[256],os[64];

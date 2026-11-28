@@ -38,11 +38,11 @@ static struct proc *slot(void){
  for(int i=0;i<NP;i++)if(!procs[i].state){struct proc*p=procs+i;memset(p,0,sizeof(*p));p->pid=nextpid++;if(procdir(p->pid)<0)return 0;p->state=RUN;p->f=(struct frame*)(p->stack+1536)-1;return p;}return 0;
 }
 static int clone(void){struct proc*p=slot();if(!p)return -1;if(space(p)<0)goto bad;for(int i=0;i<1024;i++)if(cur->pt[i]){if(map(p,BASE+i*PAGE,cur->pt[i]&2)<0)goto bad;memcpy(phys(p,BASE+i*PAGE),phys(cur,BASE+i*PAGE),PAGE);}
- inherit(p,cur);p->parent=cur->pid;*p->f=*cur->f;p->f->eax=0;copy(p->name,cur->name,32);copy(p->args,cur->args,sizeof(p->args));event(TFORK,p->pid,0,0,0);return p->pid;
+ inherit(p,cur);p->parent=cur->pid;*p->f=*cur->f;p->f->eax=0;copy(p->name,cur->name,32);copy(p->args,cur->args,sizeof(p->args));tracefork(p->pid);event(TFORK,p->pid,0,0,0);return p->pid;
 bad:drop(p);unproc(p->pid);p->state=UNUSED;return -1;}
 void wakeio(void){for(int i=0;i<NP;i++)if(procs[i].state==BLOCK&&procs[i].wakeio)procs[i].state=RUN;}
 int retry(void){cur->state=BLOCK;cur->wakeio=1;cur->f->eip-=2;return cur->f->eax;}
-static void die(struct proc*p,int rc){if(p->pid==1)panic("init exited");event(TEXIT,p->pid,rc,0,0);p->state=ZOMBIE;p->status=rc;closeall(p);if(p==cur)activate(0);drop(p);
+static void die(struct proc*p,int rc){if(p->pid==1)panic("init exited");event(TEXIT,p->pid,rc,0,0);traceend(p->pid);p->state=ZOMBIE;p->status=rc;closeall(p);if(p==cur)activate(0);drop(p);
  for(int i=0;i<NP;i++)if(procs[i].parent==p->pid)procs[i].parent=1;wakeio();}
 static int waitchild(int pid,uint dest){if(dest&&!valid(dest,4,1))return -1;int any=0;
  for(int i=0;i<NP;i++){struct proc*p=procs+i;if(!p->state||p->parent!=cur->pid||(pid!=-1&&pid!=p->pid))continue;any=1;if(p->state==ZOMBIE){if(dest)*(int*)dest=p->status;unproc(p->pid);p->state=UNUSED;return p->pid;}}
@@ -61,7 +61,7 @@ struct frame *trap(struct frame*f){uint v=f->vector;
  for(int i=0;i<NP;i++)if(procs[i].state==BLOCK&&(procs[i].wakeio||(int)(ticks-procs[i].wake)>=0))procs[i].state=RUN;}
  if(v==33){keyirq();wakeio();}if(v>=40)out(0xa0,32);out(0x20,32);if((f->cs&3)==0)return f;}
  if(!cur)panic("early trap");cur->f=f;
- if(v==128){uint op=f->eax;if(op&&op<NSYS){calls[op]++;event(TENTER,op,f->ebx,f->ecx,f->edx);uint ip=f->eip;int rc=dispatch(op,f->ebx,f->ecx,f->edx);f->eax=rc;if(!(cur->state==BLOCK&&cur->wakeio&&f->eip==ip-2))event(TRETURN,op,rc,0,0);}else f->eax=-1;
+ if(v==128){uint op=f->eax;if(op&&op<NSYS){calls[op]++;event(TENTER,op,f->ebx,f->ecx,f->edx);uint ip=f->eip;int rc=dispatch(op,f->ebx,f->ecx,f->edx);f->eax=rc;if(op!=EXIT&&!(op==EXEC&&!rc)&&!(cur->state==BLOCK&&cur->wakeio&&f->eip==ip-2))event(TRETURN,op,rc,0,0);}else f->eax=-1;
  if(cur->state==RUN)return f;}
  else if(v<32){if((f->cs&3)!=3)panic("kernel CPU exception");uint addr=0;if(v==14){asm volatile("mov %%cr2,%0":"=r"(addr));event(TFAULT,addr,f->error,f->eip,0);}die(cur,128+v);}
  int start=cur-procs;
