@@ -1,0 +1,49 @@
+MINIXEL i386 ABI
+
+ELF32 ET_EXEC, little endian, EM_386. Load segments must have disjoint
+page ranges. The entry must lie in executable file-backed text. At entry
+ESP points to three 32-bit words, argc, argv and envp. Both vectors
+end in a null pointer. Each vector holds up to 20 strings of at most
+127 bytes each. Display arguments collectively fit 512 bytes.
+
+System calls use int 0x80. EAX holds the number. EBX, ECX and EDX hold
+the arguments in order. EAX returns a signed result. Other general
+registers are preserved when a call returns. Failure is -1. All arguments
+are 32-bit words. A string pointer addresses a NUL-terminated user
+string. Pathnames have at most 191 bytes with 31 bytes per component.
+
+ 1 read      fd, buffer, length       byte count, zero at EOF
+ 2 write     fd, buffer, length       byte count
+ 3 open      path, flags              new descriptor
+ 4 close     fd                       zero
+ 5 fork                               child PID in parent, zero in child
+ 6 exec      path, argv, envp         replaces image on success
+ 7 wait      pid, status              reaped PID, -1 selects any child
+ 8 exit      code                     terminates caller
+ 9 getpid                             caller PID
+10 pipe      int pair[2]              zero, fills read and write ends
+11 dup       source, dest             descriptor, -1 dest selects free
+12 chdir     path                     zero
+13 getcwd    buffer, length           zero, writes a terminated pathname
+14 stat      path, struct stat        zero
+15 mkdir     path                     zero
+16 unlink    path                     zero
+17 link      existing, newpath        zero
+18 readdir   fd, struct dirent        one entry, zero at end
+19 sleep     ticks                    zero, 100 ticks per second
+20 kill      pid                      zero, terminates process
+21 chmod     path, mode               zero, changes regular file mode
+22 rmdir     path                     zero, removes empty directory
+
+Open access modes are 0 read, 1 write and 2 read/write. Add 4 to create,
+8 to truncate and 16 to append. Truncate and append require write access.
+A zero-length operation transfers no data. A pipe write without readers
+fails. A pipe read returns EOF once all writers close and buffered data
+has drained. Empty or full pipes can block.
+
+struct stat contains five signed words in order, type, mode, byte size,
+link count and inode number. The type values 1 through 5 denote regular,
+directory, device, generated file and pipe. struct dirent contains one
+32-byte terminated name. Directory descriptors maintain a traversal
+offset. A wait status is an exit code, 128 plus a CPU exception vector,
+or 143 for kill. A null wait status pointer discards the code.

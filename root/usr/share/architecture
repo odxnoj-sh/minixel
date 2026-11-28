@@ -1,0 +1,79 @@
+MINIXEL 0.1
+
+BIOS loads an El Torito no-emulation boot sector. The loader reads the
+kernel from the CD with INT 13h, obtains the E820 map, enables A20 and
+enters protected mode. The kernel starts at physical address 1048576.
+The archive follows the kernel in its loadable image. Each record contains
+a 32-bit little-endian length, a 64-byte pathname and the exact file data.
+
+The kernel installs six GDT entries, a TSS, an IDT, the 8259 PIC and a
+100 Hz PIT. IRQ1 collects keyboard scancodes. COM1 runs at 115200 8N1.
+Console reads merge keyboard and serial input. The serial device accesses
+only COM1. The VGA grid is 80 by 25 with an 8 by 16 Courier glyph in
+each 9-dot cell. The serial terminal supplies its own font.
+
+Physical frames are 4096 bytes. The allocator considers the lowest 64 MiB.
+In /kern/memory, total is the physical span up to the highest managed
+usable E820 endpoint. Reserved includes holes, firmware, the kernel and
+low bootstrap memory. Usable is the allocatable pool. Allocated includes
+page tables, private user pages, modified files, pipes and snapshots.
+Total equals reserved plus usable. Usable equals allocated plus free.
+The boot image, allocator bitmaps, trace ring and kernel process stacks
+are static reserved memory. /kern/frames counts frames instead of bytes.
+
+Each process has supervisor-only kernel mappings and a private 4 MiB
+virtual window beginning at 0x40000000. Its top 64 KiB is stack with
+an unmapped guard below. The kernel copies mapped pages on fork. It
+checks ELF32 load extents and permissions before replacing an address
+space. User text is read-only. Non-PAE i686 pages have no execute-disable
+bit. The processor enforces ring separation on both loads and stores.
+
+A timer tick can preempt a running user process. Round-robin scheduling
+chooses a runnable slot. Blocked system calls sleep and retry when woken.
+PID 1 starts the shell and reaps orphans. Zombies retain inspection
+entries until wait. PIDs increase monotonically and are never recycled.
+
+File descriptors reference shared open descriptions with offsets.
+Directories map names to inodes. Hard links share one inode. Archive
+files use their original bytes until modified. Writes allocate pages as
+needed. Pipes have one page of bounded storage and block at either end.
+Directory and process limits are 600 names, 511 inodes, 24 processes,
+24 descriptors per process and 128 open descriptions. Regular files
+hold up to 128 KiB. This system has one administrative user.
+
+Read /kern and /proc through ordinary files. Opening an information
+file captures a private text snapshot up to 4096 bytes. Reads advance
+the shared offset. An open process snapshot survives exit and reap.
+maps lists decimal start and exclusive end addresses. fd lists descriptor
+numbers, inode numbers and offsets. cmdline contains display arguments
+separated by spaces. Stat sizes on regular files are logical bytes.
+Generated and device files have no stored data length. du totals logical
+regular-file bytes and counts each multiply linked inode once. df shows
+file counts, logical data bytes, allocated RAM pages and available pages.
+
+Tracing starts disabled. The 80-record ring overwrites its oldest event.
+lost counts overwritten records. snapshot_omitted counts retained records
+which did not fit the text snapshot. Records contain sequence, tick, PID,
+type and four numeric fields. Syscall records name the call. Entry data
+are EBX, ECX, EDX and exit data start with the signed return value. IRQ
+data start with the hardware IRQ. Fault data are address, error and EIP.
+Successful exec and exit transfer control without a syscall return.
+Write all, self, next or off to /kern/tracectl. next claims a session for
+the writer's next child. trace holds that session through wait and reads
+the event snapshot before releasing it. Trace collection never blocks.
+
+The optional /dev/storectl accepts sync on a recognized primary IDE
+snapshot disk. /kern/storage reports availability and the last generation.
+Only /home is saved. One bank contains up to 1 MiB of records. Commit
+writes the inactive bank, flushes the drive, then writes and flushes
+the generation header. Boot validates the headers, checksums, directory
+references and extents. It can fall back to the older valid bank.
+Unrecognized disks are never formatted.
+
+Shell syntax includes single and double quotes, backslash, variable
+expansion, $?, pipes, redirections, semicolons, && and ||. Use sh file
+for scripts. There is no job control or shell programming language beyond
+command lists. grep supports anchors, dot, bracket ranges and star.
+sort accepts 128 lines of up to 255 bytes. tail buffers up to 64 lines.
+ed supports line addresses, ranges, a, i, p, d, =, w, q and Q. Its buffer
+holds 128 lines of up to 255 bytes. Commands use bounded native subsets.

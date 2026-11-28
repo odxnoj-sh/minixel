@@ -1,0 +1,34 @@
+MINIXEL
+
+Build with GNU Make, GCC with a 32-bit freestanding i686 backend, GNU
+binutils and Python 3. No 32-bit host C library is needed. Set CC, AS and
+LD on the make command line if using a cross toolchain.
+
+make -j4        build the bootable ISO, blank data disk and local source archive
+make run        boot with VGA, serial stdio and a working copy of the data disk
+make debug      boot paused with a GDB listener on loopback port 1234
+make test       execute the QEMU acceptance suite on dist/minixel.iso
+make size       print artifact and runtime footprint measurements in bytes
+make package    test the image and write dist/SHA256SUMS
+make clean      remove build and distribution artifacts
+
+The BIOS ISO boots on its own. At the prompt, run ls /kern, ps, or
+cat /usr/share/architecture. Run cat /usr/share/abi for the native ABI.
+Run check to exercise process and memory protection in the guest.
+
+The optional disk is a raw IDE primary-master image. Use a working copy.
+Only sync commits /home. Other directories live in RAM. make run keeps
+its working disk in local/home.img across builds. Never supply a host
+block device. The test suite creates temporary images inside build.
+
+The local source archive includes the exact local mascot when present.
+Public redistribution permission for the artwork has not been established.
+The repository ignores root/usr/share/misc/mascot. Omit this file from
+public packages pending permission. A build without it supports text-only
+fetch. The guest font derives from Bitstream Courier 10 Pitch. See
+font/NOTICE. The pre-rasterized 8 by 16 rows are in font/courier.hex.
+The host build packs them into VGA plane data. tools/raster.py recreates
+the rows from a supplied Courier10PitchBT-Roman PFB using Ghostscript.
+
+The BIOS CD loader, kernel, filesystem, C runtime and commands are built
+from the sources here. No GRUB installation or external ISO tool is needed.

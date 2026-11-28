@@ -3,3 +3,5 @@ dist/
 root/usr/share/misc/mascot
 build.log
 workboot
+__pycache__/
+local/

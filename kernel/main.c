@@ -1,2 +1,13 @@
 #include "k.h"
-void fontload(void);void main(void){hw();fontload();memory();fsinit();procinit();}
+void fontload(void);
+void storedevice(void);
+void main(void)
+{
+	hw();
+	fontload();
+	memory();
+	fsinit();
+	storageinit();
+	storedevice();
+	procinit();
+}

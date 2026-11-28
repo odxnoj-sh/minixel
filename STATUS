@@ -1,0 +1,21 @@
+Implemented
+BIOS ISO, independent i686 kernel, VGA Courier and PS/2 and COM1 consoles.
+Paged ring-3 processes, eager fork, ELF exec, preemption, wait and pipes.
+Writable RAM root, live kernel and process files, bounded tracing, init,
+shell and native commands. Optional dual-bank IDE snapshots of /home.
+
+Executed
+QEMU boot at 16 MiB and 8 MiB, serial shell, CPU protection faults,
+process, descriptor and allocation checks, PS/2 input and VGA glyph readback.
+Filesystem and shell pipelines, trace returns, fetch modes, snapshot reboot,
+corrupt-bank fallback and unrecognized-disk protection. The release test
+report records the exact ISO digest and individual acceptance groups.
+
+Limits
+Single administrative user, one CPU, BIOS QEMU PC. Fixed table bounds.
+No job control, full POSIX shell grammar, RTC date or networking.
+Persistence covers /home only. Artwork supplied for local use has no
+established public redistribution permission.
+
+Next
+Stabilization of malformed inputs, resource exhaustion and power loss.

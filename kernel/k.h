@@ -8,37 +8,87 @@
 #define MAXARG 20
 #define MAXSTR 128
 #define PATH 192
-struct frame { uint edi,esi,ebp,sp,ebx,edx,ecx,eax,vector,error,eip,cs,flags,esp,ss; };
+struct frame {
+	uint edi, esi, ebp, sp, ebx, edx, ecx, eax, vector, error, eip, cs, flags, esp, ss;
+};
 enum { UNUSED, RUN, BLOCK, ZOMBIE };
 struct proc {
- int pid,parent,state,status,cwd,fd[NF],wakeio;
- uint ticks,switches,wake,*pd,*pt;
- struct frame *f;
- char name[32],args[512];
- uint stack[1536];
+	int pid, parent, state, status, cwd, fd[NF], wakeio, retrying;
+	uint ticks, switches, wake, *pd, *pt;
+	struct frame *f;
+	char name[32], args[512];
+	uint stack[1536];
 };
-extern struct proc procs[NP],*cur;
-extern uint ticks,irqs[16],calls[NSYS],switches,memtotal,usable,used,limit;
+extern struct proc procs[NP], *cur;
+extern uint ticks, irqs[16], calls[NSYS], switches, memtotal, usable, used, limit;
 extern char cpu[16];
 extern uint signature;
-static inline void out(ushort p,uchar v){asm volatile("outb %0,%1"::"a"(v),"Nd"(p));}
-static inline uchar in(ushort p){uchar v;asm volatile("inb %1,%0":"=a"(v):"Nd"(p));return v;}
-void *memset(void*,int,uint); void *memcpy(void*,const void*,uint);
-int len(const char*); int eq(const char*,const char*); void copy(char*,const char*,int);
-void panic(const char*); void console(int,int); int input(int); void hw(void); void kstack(uint);
-uint *page(void); void release(void*); void memory(void); void activate(struct proc*);
-int space(struct proc*); void drop(struct proc*); int map(struct proc*,uint,int);
-int valid(uint,uint,int); int ustr(uint,char*,int);
-void fsinit(void); void inherit(struct proc*,struct proc*); void closeall(struct proc*);
-int fsop(int,uint,uint,uint); int lookup(const char*); int contents(int,uint,void*,uint); int executable(int);
-void procinit(void); struct frame *trap(struct frame*); void enter(struct frame*) __attribute__((noreturn));
-void wakeio(void); int retry(void);
-void event(int,uint,uint,uint,uint); int info(int,int,char*,int); int control(const char*,int);
-enum { TENTER,TRETURN,TFORK,TEXEC,TEXIT,TSWITCH,TFAULT,TIRQ };
+static inline void out(ushort p, uchar v)
+{
+	asm volatile ("outb %0,%1"::"a" (v), "Nd"(p));
+}
+
+static inline uchar in(ushort p)
+{
+	uchar v;
+	asm volatile ("inb %1,%0":"=a" (v):"Nd"(p));
+	return v;
+}
+
+void *memset(void *, int, uint);
+void *memcpy(void *, const void *, uint);
+int len(const char *);
+int eq(const char *, const char *);
+void copy(char *, const char *, int);
+void panic(const char *);
+void console(int, int);
+int input(int);
+void hw(void);
+void kstack(uint);
+uint *page(void);
+void release(void *);
+void memory(void);
+void activate(struct proc *);
+int space(struct proc *);
+void drop(struct proc *);
+int map(struct proc *, uint, int);
+int valid(uint, uint, int);
+int ustr(uint, char *, int);
+void fsinit(void);
+void inherit(struct proc *, struct proc *);
+void closeall(struct proc *);
+int fsop(int, uint, uint, uint);
+int lookup(const char *);
+int contents(int, uint, void *, uint);
+int executable(int);
+void procinit(void);
+struct frame *trap(struct frame *);
+void enter(struct frame *) __attribute__((noreturn));
+void wakeio(void);
+int retry(void);
+void event(int, uint, uint, uint, uint);
+int info(int, int, char *, int);
+int control(const char *, int);
+enum { TENTER, TRETURN, TFORK, TEXEC, TEXIT, TSWITCH, TFAULT, TIRQ };
 extern const char *sysnames[NSYS];
-struct buf {char *p;int n,cap;};
-void word(struct buf*,const char*); void num(struct buf*,uint); void field(struct buf*,const char*,uint);
-void fsstats(struct buf*); void fdinfo(struct buf*,struct proc*);
-int procdir(int);void unproc(int);void rootfds(struct proc*);
-extern const char *knames[],*pnames[];
-void tracefork(int);void traceend(int);
+struct buf {
+	char *p;
+	int n, cap;
+};
+void word(struct buf *, const char *);
+void num(struct buf *, uint);
+void field(struct buf *, const char *, uint);
+void fsstats(struct buf *);
+void fdinfo(struct buf *, struct proc *);
+int procdir(int);
+void unproc(int);
+void rootfds(struct proc *);
+extern const char *knames[], *pnames[];
+void tracefork(int);
+void traceend(int);
+int storageinit(void);
+int commit(void);
+int storageio(void *, uint);
+int snapshot(int);
+void storageinfo(struct buf *);
+extern int mounted;

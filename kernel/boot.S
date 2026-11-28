@@ -56,8 +56,15 @@ read:
  mov %eax,%cr0
  ljmpl $8,$pm
 fail:
- mov $0x0e45,%ax
+ mov $errmsg,%si
+ mov $7,%bx
+1: lodsb
+ test %al,%al
+ jz 2f
+ mov $14,%ah
  int $0x10
+ jmp 1b
+2:
  cli
  hlt
  jmp fail
@@ -79,6 +86,7 @@ pm:
 gdt: .quad 0,0x00cf9a000000ffff,0x00cf92000000ffff
 gd: .word 23
 .long gdt
+errmsg: .asciz "MINIXEL: BIOS read or E820 failure"
 drive: .byte 0
 blocks: .word KBLOCKS
 .align 4

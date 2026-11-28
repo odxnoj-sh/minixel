@@ -1,10 +1,12 @@
+.SUFFIXES:
+MAKEFLAGS += -r
 CC=gcc
 AS=as
 LD=ld
-CFLAGS=-m32 -march=i686 -Os -g -ffreestanding -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -Wall -Wextra -MMD -MP -I.
+CFLAGS=-ffile-prefix-map=$(CURDIR)=. -m32 -march=i686 -Os -g -ffreestanding -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -Wall -Wextra -MMD -MP -I.
 QEMU=qemu-system-i386 -m 16M -boot d -cdrom dist/minixel.iso -serial stdio
-KOBJ=build/start.o build/main.o build/hw.o build/memory.o build/proc.o build/info.o build/fs.o build/vectors.o build/root.o build/font.o build/glyph.o
-all: iso
+KOBJ=build/start.o build/main.o build/hw.o build/memory.o build/proc.o build/info.o build/fs.o build/vectors.o build/root.o build/font.o build/glyph.o build/storage.o
+all: iso dist/minixel.img
 iso: dist/minixel.iso
 build dist:
 	mkdir -p $@
@@ -24,10 +26,13 @@ build/boot.bin: kernel/boot.S build/kernel.bin
 dist/minixel.iso: build/boot.bin build/kernel.bin tools/iso.py
 	python3 tools/iso.py build/boot.bin build/kernel.bin $@.new
 	mv $@.new $@
-run: iso
-	$(QEMU)
+local/home.img: dist/minixel.img
+	mkdir -p local
+	test -f $@ || cp $< $@
+run: iso local/home.img
+	$(QEMU) -drive file=local/home.img,format=raw,if=ide,index=0
 debug: iso
-	$(QEMU) -S -s
+	$(QEMU) -S -gdb tcp:127.0.0.1:1234
 clean:
 	rm -rf build dist
 -include $(wildcard build/*.d)
@@ -37,7 +42,7 @@ build/vectors.o: tools/vectors.py | build
 	$(AS) --32 build/vectors.s -o $@
 build/root.o: build/root
 	$(LD) -m elf_i386 -r -b binary $< -o $@
-PROGRAMS=check init sh ls cat echo pwd mkdir rmdir rm cp mv ln uname ps kill sleep uptime env true false test grep wc head tail sort uniq cut tr tee find stat du df od cmp touch chmod mem trace fetch basename dirname printf
+PROGRAMS=ed sync check init sh ls cat echo pwd mkdir rmdir rm cp mv ln uname ps kill sleep uptime env true false test grep wc head tail sort uniq cut tr tee find stat du df od cmp touch chmod mem trace fetch basename dirname printf
 BINS=$(addprefix build/bin/,$(PROGRAMS))
 build/root: $(BINS) tools/root.py $(shell find root -type f)
 	python3 tools/root.py $@
@@ -49,10 +54,23 @@ build/crt.o: user/crt.S | build
 	$(AS) --32 $< -o $@
 build/tool-%.o: user/tools.c user/u.h abi.h | build
 	$(CC) $(CFLAGS) -DPROGRAM=u_$* -c $< -o $@
-build/bin/check build/bin/init build/bin/sh: build/bin/%: build/u-%.o build/u-rt.o build/crt.o user/link.ld | build/bin
+build/bin/ed build/bin/check build/bin/init build/bin/sh: build/bin/%: build/u-%.o build/u-rt.o build/crt.o user/link.ld | build/bin
 	$(LD) -m elf_i386 -z max-page-size=16 --gc-sections -s -T user/link.ld $(filter %.o,$^) -o $@
-$(filter-out build/bin/check build/bin/init build/bin/sh,$(BINS)): build/bin/%: build/tool-%.o build/u-rt.o build/crt.o user/link.ld | build/bin
+$(filter-out build/bin/ed build/bin/check build/bin/init build/bin/sh,$(BINS)): build/bin/%: build/tool-%.o build/u-rt.o build/crt.o user/link.ld | build/bin
 	$(LD) -m elf_i386 -z max-page-size=16 --gc-sections -s -T user/link.ld $(filter %.o,$^) -o $@
 build/glyph.o: font/courier.hex | build
 	python3 -c "from pathlib import Path; Path('build/font').write_bytes(bytes.fromhex(Path('$<').read_text()))"
 	$(LD) -m elf_i386 -r -b binary build/font -o $@
+dist/minixel.img: | dist
+	python3 tools/image.py $@
+size: all
+	python3 tools/size.py
+test: all
+	python3 tools/test.py
+SOURCEFILES=$(wildcard kernel/* user/* tools/*.py font/*) $(shell find root -type f) Makefile abi.h .gitignore STATUS README
+all: dist/minixel-source.tar.gz
+dist/minixel-source.tar.gz: $(SOURCEFILES) | dist
+	python3 tools/package.py
+package: test
+	cd dist && sha256sum minixel.iso minixel-source.tar.gz minixel.img kernel.elf kernel.debug.elf test-results.json > SHA256SUMS
+.PHONY: package
