@@ -1,0 +1,70 @@
+#include "k.h"
+struct proc procs[NP],*cur;
+uint ticks,irqs[16],calls[NSYS],switches;
+static int nextpid=1;
+static char args[2][MAXARG][MAXSTR];
+static int argc[2];
+struct elf {uchar ident[16];ushort type,machine;uint ver,entry,ph,sh,flags;ushort eh,pe,pn,se,sn,si;};
+struct phdr {uint type,off,va,pa,filesz,memsz,flags,align;};
+static char *phys(struct proc*p,uint va){return (char*)(p->pt[(va-BASE)/PAGE]&~4095u)+(va%PAGE);}
+static int vector(uint v,int which){
+ argc[which]=0;if(!v)return 0;
+ for(int i=0;i<=MAXARG;i++){if(!valid(v,4,0))return -1;uint s=*(uint*)v;v+=4;if(!s)return 0;if(i==MAXARG||ustr(s,args[which][i],MAXSTR)<0)return -1;argc[which]++;}return -1;
+}
+static int load(struct proc*p,const char*path){
+ int id=lookup(path);struct elf h;struct phdr ph;
+ if(!executable(id)||contents(id,0,&h,sizeof(h))!=sizeof(h)||*(uint*)h.ident!=0x464c457f||h.ident[4]!=1||h.ident[5]!=1||h.ident[6]!=1||h.machine!=3||h.type!=2||h.ver!=1||h.eh!=sizeof(h)||h.pe!=sizeof(ph)||h.pn>16||h.ph>0x100000)return -1;
+ static struct proc temp;struct proc*t=&temp;if(space(t)<0)return -1;int entry=0;
+ for(int i=0;i<h.pn;i++){if(contents(id,h.ph+i*sizeof(ph),&ph,sizeof(ph))!=sizeof(ph))goto bad;if(ph.type!=1||!ph.memsz)continue;
+ if(ph.va<BASE||ph.va>=TOP-17*PAGE||ph.memsz>TOP-17*PAGE-ph.va||ph.filesz>ph.memsz||ph.off>0x100000||(ph.flags&3)==3)goto bad;
+ if(h.entry>=ph.va&&h.entry-ph.va<ph.filesz&&(ph.flags&1))entry=1;
+ for(uint va=ph.va&~4095u;va<ph.va+ph.memsz;va+=PAGE)if(map(t,va,ph.flags&2)<0)goto bad;
+ for(uint j=0;j<ph.filesz;){uint va=ph.va+j,m=PAGE-va%PAGE;if(m>ph.filesz-j)m=ph.filesz-j;if(contents(id,ph.off+j,phys(t,va),m)!=(int)m)goto bad;j+=m;}}
+ if(!entry)goto bad;
+ for(uint va=TOP-16*PAGE;va<TOP;va+=PAGE)if(map(t,va,1)<0)goto bad;
+ uint sp=TOP,ptr[2][MAXARG+1],vec[2];
+ for(int k=0;k<2;k++){for(int i=0;i<argc[k];i++){int n=len(args[k][i])+1;sp-=n;ptr[k][i]=sp;for(int j=0;j<n;j++)*phys(t,sp+j)=args[k][i][j];}ptr[k][argc[k]]=0;}
+ sp&=~3u;
+ for(int k=1;k>=0;k--){for(int i=argc[k];i>=0;i--){sp-=4;*(uint*)phys(t,sp)=ptr[k][i];}vec[k]=sp;}
+ sp-=4;*(uint*)phys(t,sp)=vec[1];sp-=4;*(uint*)phys(t,sp)=vec[0];sp-=4;*(uint*)phys(t,sp)=argc[0];
+ activate(0);drop(p);p->pd=t->pd;p->pt=t->pt;t->pd=t->pt=0;activate(p);
+ const char*name=path;for(const char*s=path;*s;s++)if(*s=='/')name=s+1;copy(p->name,name,32);
+ struct buf b={p->args,0,sizeof(p->args)-1};for(int i=0;i<argc[0];i++){if(i)word(&b," ");word(&b,args[0][i]);}p->args[b.n]=0;
+ *p->f=(struct frame){.eip=h.entry,.esp=sp,.cs=27,.ss=35,.flags=0x202};return 0;
+bad:drop(t);return -1;
+}
+static struct proc *slot(void){
+ if(nextpid==2147483647)return 0;
+ for(int i=0;i<NP;i++)if(!procs[i].state){struct proc*p=procs+i;memset(p,0,sizeof(*p));p->pid=nextpid++;if(procdir(p->pid)<0)return 0;p->state=RUN;p->f=(struct frame*)(p->stack+1536)-1;return p;}return 0;
+}
+static int clone(void){struct proc*p=slot();if(!p)return -1;if(space(p)<0)goto bad;for(int i=0;i<1024;i++)if(cur->pt[i]){if(map(p,BASE+i*PAGE,cur->pt[i]&2)<0)goto bad;memcpy(phys(p,BASE+i*PAGE),phys(cur,BASE+i*PAGE),PAGE);}
+ inherit(p,cur);p->parent=cur->pid;*p->f=*cur->f;p->f->eax=0;copy(p->name,cur->name,32);copy(p->args,cur->args,sizeof(p->args));event(TFORK,p->pid,0,0,0);return p->pid;
+bad:drop(p);unproc(p->pid);p->state=UNUSED;return -1;}
+void wakeio(void){for(int i=0;i<NP;i++)if(procs[i].state==BLOCK&&procs[i].wakeio)procs[i].state=RUN;}
+int retry(void){cur->state=BLOCK;cur->wakeio=1;cur->f->eip-=2;return cur->f->eax;}
+static void die(struct proc*p,int rc){if(p->pid==1)panic("init exited");event(TEXIT,p->pid,rc,0,0);p->state=ZOMBIE;p->status=rc;closeall(p);if(p==cur)activate(0);drop(p);
+ for(int i=0;i<NP;i++)if(procs[i].parent==p->pid)procs[i].parent=1;wakeio();}
+static int waitchild(int pid,uint dest){if(dest&&!valid(dest,4,1))return -1;int any=0;
+ for(int i=0;i<NP;i++){struct proc*p=procs+i;if(!p->state||p->parent!=cur->pid||(pid!=-1&&pid!=p->pid))continue;any=1;if(p->state==ZOMBIE){if(dest)*(int*)dest=p->status;unproc(p->pid);p->state=UNUSED;return p->pid;}}
+ return any?retry():-1;}
+void procinit(void){cur=slot();if(!cur)panic("init slot");rootfds(cur);argc[0]=1;copy(args[0][0],"/bin/init",MAXSTR);
+ if(load(cur,"/bin/init")<0)panic("init ELF");kstack((uint)(cur->stack+1536));enter(cur->f);}
+static int dispatch(int op,uint a,uint b,uint c){char path[PATH];
+ switch(op){case FORK:return clone();case EXEC:if(ustr(a,path,PATH)<0||vector(b,0)<0||vector(c,1)<0)return -1;if(load(cur,path)<0)return -1;event(TEXEC,0,0,0,0);return 0;
+ case GETPID:return cur->pid;case EXIT:die(cur,a&255);return 0;case WAIT:return waitchild(a,b);
+ case SLEEP:if(a>0x7fffffff)return -1;cur->wake=ticks+a;cur->wakeio=0;cur->state=a?BLOCK:RUN;return 0;
+ case KILL:for(int i=0;i<NP;i++)if(a>1&&procs[i].state&&procs[i].state!=ZOMBIE&&(uint)procs[i].pid==a){die(procs+i,143);return 0;}return -1;
+ default:return fsop(op,a,b,c);}}
+extern void keyirq(void);
+struct frame *trap(struct frame*f){uint v=f->vector;
+ if(v>=32&&v<48){irqs[v-32]++;event(TIRQ,v-32,0,0,0);if(v==32){ticks++;if((f->cs&3)==3)cur->ticks++;
+ for(int i=0;i<NP;i++)if(procs[i].state==BLOCK&&(procs[i].wakeio||(int)(ticks-procs[i].wake)>=0))procs[i].state=RUN;}
+ if(v==33){keyirq();wakeio();}if(v>=40)out(0xa0,32);out(0x20,32);if((f->cs&3)==0)return f;}
+ if(!cur)panic("early trap");cur->f=f;
+ if(v==128){uint op=f->eax;if(op&&op<NSYS){calls[op]++;event(TENTER,op,f->ebx,f->ecx,f->edx);uint ip=f->eip;int rc=dispatch(op,f->ebx,f->ecx,f->edx);f->eax=rc;if(!(cur->state==BLOCK&&cur->wakeio&&f->eip==ip-2))event(TRETURN,op,rc,0,0);}else f->eax=-1;
+ if(cur->state==RUN)return f;}
+ else if(v<32){if((f->cs&3)!=3)panic("kernel CPU exception");uint addr=0;if(v==14){asm volatile("mov %%cr2,%0":"=r"(addr));event(TFAULT,addr,f->error,f->eip,0);}die(cur,128+v);}
+ int start=cur-procs;
+ for(;;){for(int j=1;j<=NP;j++){struct proc*p=procs+((start+j)%NP);if(p->state==RUN){if(p!=cur){event(TSWITCH,p->pid,0,0,0);p->switches++;switches++;}cur=p;activate(p);kstack((uint)(p->stack+1536));return p->f;}}
+ asm volatile("sti; hlt; cli":::"memory");}
+}

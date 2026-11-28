@@ -1,0 +1,45 @@
+#include "u.h"
+#define WORDS 96
+#define STAGES 12
+struct token {char *s;int op;};
+static char pool[3072],vars[20][128],*environment[21];static int nv,status;
+static int operator(char c){return c=='|'||c=='&'||c==';'||c=='<'||c=='>';}
+static int namechar(char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_';}
+static int setvar(const char*s){int n=0;while(s[n]&&s[n]!='='){if(!namechar(s[n]))return 1;n++;}if(!n||s[n]!='='||len(s)>=128)return 1;
+ int i;for(i=0;i<nv;i++){int j=0;while(j<n&&s[j]==vars[i][j])j++;if(j==n&&vars[i][j]=='=')break;}if(i==20)return 1;if(i==nv)nv++;environment[i]=vars[i];for(int j=0;(vars[i][j]=s[j]);j++);return 0;}
+static int tokens(char **src,struct token*t,int*end){
+ char*s=*src,*d=pool,*limit=pool+sizeof(pool)-1;int n=0;*end=0;
+ while(*s){while(*s==' '||*s=='\t')s++;if(!*s||*s=='#')break;
+ if(*s==';'||(s[0]=='|'&&s[1]=='|')||(s[0]=='&'&&s[1]=='&')){*end=*s;s+=*s==';'?1:2;break;}
+ if(n>=WORDS)return -1;if(operator(*s)){int op=*s++;if(op=='&')return -1;if(op=='>'&&*s=='>'){op='A';s++;}t[n++]=(struct token){0,op};continue;}
+ t[n++]=(struct token){d,0};int quote=0;
+ while(*s&&(quote||(*s!=' '&&*s!='\t'&&!operator(*s)))){
+ char c=*s++;if(!quote&&(c=='\''||c=='"')){quote=c;continue;}if(quote&&c==quote){quote=0;continue;}
+ if(c=='\\'&&quote!='\''){if(!*s)return -1;c=*s++;}
+ else if(c=='$'&&quote!='\''){char key[128],value[16];char*v;int j=0;if(*s=='?'){s++;int a=status,k=15;value[k]=0;do{value[--k]='0'+a%10;a/=10;}while(a);v=value+k;}
+ else {while(namechar(*s)){if(j==127)return -1;key[j++]=*s++;}key[j]=0;v=j?getenv(key):"$";}if(v)while(*v){if(d>=limit)return -1;*d++=*v++;}continue;}
+ if(d>=limit)return -1;*d++=c;}if(quote||d>=limit)return -1;*d++=0;}
+ if(*s=='#')while(*s)s++;*src=s;return n;
+}
+struct cmd {char *av[21],*in,*out;int append;};
+static int builtin(char**v){if(eq(v[0],"cd"))return S(CHDIR,v[1]?v[1]:getenv("HOME"),0,0)<0;if(eq(v[0],"export")){int r=0;for(int i=1;v[i];i++)r|=setvar(v[i]);return r;}if(eq(v[0],"exit"))exit(v[1]?integer(v[1]):status);return -1;}
+static int redir(struct cmd*c){for(int j=0;j<2;j++){char*p=j?c->out:c->in;if(p){int f=open(p,j?WR|CREATE|(c->append?APPEND:TRUNC):RD);if(f<0)return -1;if(f!=j){int r=dup(f,j);close(f);if(r<0)return -1;}}}return 0;}
+static int pipeline(struct token*t,int n){struct cmd cmds[STAGES]={0};int k=0,a=0;
+ for(int i=0;i<n;i++){struct cmd*c=cmds+k;if(!t[i].op){if(a==20)return 2;c->av[a++]=t[i].s;}
+ else if(t[i].op=='|'){if(!a||++k==STAGES)return 2;a=0;}
+ else{int op=t[i].op;if(++i==n||t[i].op)return 2;if(op=='<')c->in=t[i].s;else{c->out=t[i].s;c->append=op=='A';}}}
+ if(!a)return 2;
+ if(!k&&(eq(cmds->av[0],"cd")||eq(cmds->av[0],"exit")||eq(cmds->av[0],"export"))){int save[2]={dup(0,-1),dup(1,-1)};int r=1;if(save[0]>=0&&save[1]>=0&&redir(cmds)==0)r=builtin(cmds->av);for(int i=0;i<2;i++)if(save[i]>=0){dup(save[i],i);close(save[i]);}return r;}
+ int prev=-1,pids[STAGES],launched=0,rc=1;
+ for(int i=0;i<=k;i++){int pp[2]={-1,-1};if(i<k&&S(PIPE,pp,0,0)<0)break;int p=fork();
+ if(!p){if(prev>=0){dup(prev,0);close(prev);}if(pp[1]>=0){dup(pp[1],1);close(pp[0]);close(pp[1]);}
+ if(redir(cmds+i)<0){put(2,"redirection failed\n");exit(1);}int r=builtin(cmds[i].av);if(r>=0)exit(r);run(cmds[i].av,env);put(2,cmds[i].av[0]);put(2,": cannot execute\n");exit(127);}
+ if(prev>=0)close(prev);prev=pp[0];if(pp[1]>=0)close(pp[1]);if(p<0)break;pids[launched++]=p;}
+ if(prev>=0&&launched<k+1)close(prev);for(int i=0;i<launched;i++)wait(pids[i],&rc);return launched==k+1?rc:1;
+}
+static void line(char*s){int sep=0;while(*s){struct token t[WORDS];int next=0,n=tokens(&s,t,&next);if(n<0){status=2;break;}
+ if(n&&!(sep=='&'&&status)&&!(sep=='|'&&!status))status=pipeline(t,n);sep=next;}}
+int main(int ac,char**av){for(char**p=env;*p;p++)setvar(*p);env=environment;
+ if(ac==3&&eq(av[1],"-c")){line(av[2]);return status;}int f=ac>1?open(av[1],RD):0;if(f<0)return 1;
+ char buf[1024];for(;;){if(!f)put(1,"# ");int n=0,overflow=0;char c=0;int r;
+ while((r=read(f,&c,1))==1){if(!f&&(c==8||c==127)){if(n){n--;put(1,"\b \b");}continue;}if(!f)send(1,&c,1);if(c=='\n')break;if(n==1023)overflow=1;else buf[n++]=c;}buf[n]=0;if(overflow){put(2,"line too long\n");status=2;}else line(buf);if(r!=1)return status;}}

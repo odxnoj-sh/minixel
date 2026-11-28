@@ -3,7 +3,7 @@ AS=as
 LD=ld
 CFLAGS=-m32 -march=i686 -Os -g -ffreestanding -fno-pie -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -Wall -Wextra -MMD -MP -I.
 QEMU=qemu-system-i386 -m 16M -boot d -cdrom dist/minixel.iso -serial stdio
-KOBJ=build/start.o build/main.o
+KOBJ=build/start.o build/main.o build/hw.o build/memory.o build/proc.o build/info.o build/fs.o build/vectors.o build/root.o build/font.o build/glyph.o
 all: iso
 iso: dist/minixel.iso
 build dist:
@@ -32,3 +32,27 @@ clean:
 	rm -rf build dist
 -include $(wildcard build/*.d)
 .PHONY: all iso run debug clean test size
+build/vectors.o: tools/vectors.py | build
+	python3 $< > build/vectors.s
+	$(AS) --32 build/vectors.s -o $@
+build/root.o: build/root
+	$(LD) -m elf_i386 -r -b binary $< -o $@
+PROGRAMS=init sh ls cat echo pwd mkdir rmdir rm cp mv ln uname ps kill sleep uptime env true false test grep wc head tail sort uniq cut tr tee find stat du df od cmp touch chmod mem trace fetch basename dirname printf
+BINS=$(addprefix build/bin/,$(PROGRAMS))
+build/root: $(BINS) tools/root.py $(shell find root -type f)
+	python3 tools/root.py $@
+build/bin:
+	mkdir -p $@
+build/u-%.o: user/%.c user/u.h abi.h | build
+	$(CC) $(CFLAGS) -c $< -o $@
+build/crt.o: user/crt.S | build
+	$(AS) --32 $< -o $@
+build/tool-%.o: user/tools.c user/u.h abi.h | build
+	$(CC) $(CFLAGS) -DPROGRAM=u_$* -c $< -o $@
+build/bin/init build/bin/sh: build/bin/%: build/u-%.o build/u-rt.o build/crt.o user/link.ld | build/bin
+	$(LD) -m elf_i386 -z max-page-size=16 --gc-sections -s -T user/link.ld $(filter %.o,$^) -o $@
+$(filter-out build/bin/init build/bin/sh,$(BINS)): build/bin/%: build/tool-%.o build/u-rt.o build/crt.o user/link.ld | build/bin
+	$(LD) -m elf_i386 -z max-page-size=16 --gc-sections -s -T user/link.ld $(filter %.o,$^) -o $@
+build/glyph.o: font/courier.hex | build
+	python3 -c "from pathlib import Path; Path('build/font').write_bytes(bytes.fromhex(Path('$<').read_text()))"
+	$(LD) -m elf_i386 -r -b binary build/font -o $@
