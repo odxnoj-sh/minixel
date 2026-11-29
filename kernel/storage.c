@@ -88,7 +88,7 @@ static void begin(int w, int bank, uint bytes)
 
 int storageio(void *mem, uint n)
 {
-	if (failed || n > length - offset)
+	if (failed || offset > length || n > length - offset)
 		return -1;
 	uchar *p = mem;
 	while (n) {
@@ -233,5 +233,5 @@ void storageinfo(struct buf *b)
 
 int storagefinished(void)
 {
-	return offset == length;
+	return !failed && offset == length;
 }

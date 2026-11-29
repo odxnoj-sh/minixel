@@ -8,14 +8,16 @@ Executed
 QEMU boot at 16 MiB and 8 MiB, serial shell, CPU protection faults,
 process, descriptor and allocation checks, PS/2 input and VGA glyph readback.
 Filesystem and shell pipelines, trace returns, fetch modes, snapshot reboot,
-corrupt-bank fallback and unrecognized-disk protection. The release test
-report records the exact ISO digest and individual acceptance groups.
+corrupt-bank fallback and unrecognized-disk protection. Graphical sessions
+at 3, 4 and 8 MiB and the 8 MiB text console passed repeated input and shell
+tests. The release test report records the exact ISO digest and individual
+acceptance groups.
 
 Limits
 Single administrative user, one CPU, BIOS QEMU PC. Fixed table bounds.
-No job control, full POSIX shell grammar, RTC date or networking.
-Persistence covers /home only. Artwork supplied for local use has no
-established public redistribution permission.
+No job control, full POSIX shell grammar, IPv6, TLS, USB or real Wi-Fi
+driver. Persistence covers /home only. Artwork supplied for local use
+has no established public redistribution permission.
 
 Next
 Stabilization of malformed inputs, resource exhaustion and power loss.
@@ -34,3 +36,18 @@ servers. See dist/test-results.json for the final regression results.
 Packaged ls, ping, uname and httpget manuals. Added shell pathname expansion,
 counted ICMP measurement, numeric routes, labeled interface state and
 binary HTTP output. Public release packages omit the local mascot.
+
+0.2.2 development
+Added a native framebuffer and PS/2 mouse, a user-space FVWM-style window
+manager with graphical terminals, interface discovery, DHCP release and
+truthful wireless status. Added help and welcome commands and the seq,
+rev, nl, expand, unexpand, fold, tac, cksum and which utilities. help now
+lists only installed commands with manual pages; the fetch mascot is
+restored and both fetch and help have regression tests. The optional WM
+uses a pixel-sharp dark gray and burgundy Motif-style palette, 2 px
+bevels and a bitmap cursor. Verified at 3, 4 and 8 MiB graphical, 8 MiB
+text, networking and persistence; the acceptance suite has 22 groups.
+
+0.3-dev
+Host-side stabilization build and regression tests. Guest acceptance and
+release validation remain pending. Do not tag or publish as stable yet.

@@ -1,4 +1,4 @@
-MINIXEL 0.2.1
+MINIXEL 0.3-dev
 
 BIOS loads an El Torito no-emulation boot sector. The loader reads the
 kernel from the CD with INT 13h, obtains the E820 map, enables A20 and
@@ -18,7 +18,7 @@ usable E820 endpoint. Reserved includes holes, firmware, the kernel and
 low bootstrap memory. Usable is the allocatable pool. Allocated includes
 page tables, private user pages, modified files, pipes and snapshots.
 Total equals reserved plus usable. Usable equals allocated plus free.
-The boot image, allocator bitmaps, trace ring and kernel process stacks
+The boot image, allocator bitmaps, trace ring, FPU images and kernel process stacks
 are static reserved memory. /kern/frames counts frames instead of bytes.
 
 Each process has supervisor-only kernel mappings and a private 4 MiB
@@ -30,6 +30,9 @@ bit. The processor enforces ring separation on both loads and stores.
 
 Blocking calls can cause several process switches within one tick. A scheduling decision counts an entry to the scheduler, and switches counts changes of process.
 
+Trap entry preserves segment registers. FPU state is saved and restored
+on process switches (FXSAVE or legacy FNSAVE); fork inherits it and exec
+resets it. The kernel itself does not use floating point.
 A timer tick can preempt a running user process. Round-robin scheduling
 chooses a runnable slot. Blocked system calls sleep and retry when woken.
 PID 1 starts the shell and reaps orphans. Zombies retain inspection
@@ -97,3 +100,9 @@ and FIN handling. IPv4 fragmentation, TCP listen, TLS and IPv6 are
 disabled. The resolver handles IPv4 A records and ordered CNAME chains
 in a single UDP reply. It does not retry truncated DNS messages over TCP.
 See /usr/share/man/net. No USB host or tethering driver is installed.
+
+Panic output is independent of scheduler and allocator. It sends a bounded
+serial diagnostic first, restores VGA text mode if necessary, shows the
+ASCII kitty and reason, then halts with interrupts disabled. The manual
+panic entry is compiled out in normal builds. A failed UART no longer
+prevents VGA console operation.

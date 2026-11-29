@@ -11,3 +11,7 @@ releases the slot. Up to six connections share the protocol namespace.
 telnet HOST [PORT] connects a plain-text terminal and refuses optional
 Telnet features. Data and control are visible on the wire. No encryption
 or authentication is provided by the protocol client.
+ifconfig -l lists discovered interfaces with their medium. ifconfig ether0
+shows link and lease state. ifconfig ether0 dns ADDRESS selects the resolver.
+dhclient [-r] [interface] acquires or releases a lease. wifi status checks
+the medium reported by each initialized interface. No radio is supported.

@@ -1,10 +1,21 @@
 from pathlib import Path
-import struct, sys
-with open(sys.argv[1],'wb') as f:
-    for base in ['build/bin','root']:
-        for p in sorted(Path(base).rglob('*')):
-            if p.is_file():
-                name='/'+('bin/'+p.name if base=='build/bin' else p.relative_to(base).as_posix())
-                data=p.read_bytes()
-                assert len(name)<64
-                f.write(struct.pack('<I64s',len(data),name.encode())+data)
+import os, struct, sys
+
+dest = Path(sys.argv[1])
+bins = [Path(p) for p in sys.argv[2:]]
+if not bins:
+    raise SystemExit("root image requires an explicit executable manifest")
+entries = [("/bin/" + p.name, p) for p in bins]
+entries += [("/" + p.relative_to("root").as_posix(), p)
+            for p in Path("root").rglob("*") if p.is_file()]
+seen = set()
+tmp = dest.with_suffix(".new")
+with tmp.open("wb") as f:
+    for name,p in sorted(entries):
+        data = p.read_bytes()
+        encoded = name.encode()
+        if name in seen or len(encoded) >= 64 or len(data) > 32*4096:
+            raise ValueError(f"invalid root entry: {name}")
+        seen.add(name)
+        f.write(struct.pack("<I64s",len(data),encoded)+data)
+os.replace(tmp,dest)

@@ -40,9 +40,11 @@ int eq(const char *a, const char *b)
 
 int send(int f, const void *s, int n)
 {
+	if (n < 0)
+		return -1;
 	while (n) {
 		int m = write(f, s, n);
-		if (m <= 0)
+		if (m <= 0 || m > n)
 			return -1;
 		s = (char *)s + m;
 		n -= m;
@@ -126,6 +128,8 @@ int join(char *d, int cap, const char *a, const char *b)
 
 int run(char **av, char **ev)
 {
+	if (!av || !av[0] || !*av[0])
+		return -1;
 	for (char *s = av[0]; *s; s++)
 		if (*s == '/')
 			return exec(av[0], av, ev);
@@ -141,7 +145,7 @@ int run(char **av, char **ev)
 			dir[n++] = *path++;
 		}
 		dir[n] = 0;
-		if (join(p, sizeof(p), dir, av[0]) == 0)
+		if (join(p, sizeof(p), *dir ? dir : ".", av[0]) == 0)
 			exec(p, av, ev);
 		if (!*path++)
 			break;

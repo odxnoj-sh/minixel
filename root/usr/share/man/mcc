@@ -1,0 +1,24 @@
+mcc source.c [-o output]
+mcc --version
+
+Native experimental compiler for a small C subset. Generates a static
+MINIXEL ELF32 i386 executable directly, without assembler or linker.
+Default output: a.out. Output must not already exist.
+
+Supported: decimal int constants, int locals and parameters, assignment,
++ - * / %, comparisons, && || !, if/else, while, return, nested blocks,
+comments, int main(void), calls to previously defined int functions and
+recursion. Declare locals at the start of each function. No prototypes.
+Built-in puts("literal") writes a line; putchar(integer) writes one byte.
+String escapes: backslash, double quote, n, r, t. No standard headers,
+preprocessor, pointers, arrays, globals, structs, floats, for or printf.
+Source limit 8192 bytes; image limit 16384 bytes; 32 functions;
+32 locals and parameters combined per function; 8 parameters per function.
+Expression/statement nesting is bounded. Uninitialized locals and signed
+integer overflow are not diagnosed. Division by zero can fault at runtime.
+Output uses the MINIXEL syscall ABI, not the Linux syscall ABI.
+
+Example:
+  echo 'int main(void){puts("hello");return 0;}' > /tmp/hello.c
+  mcc /tmp/hello.c -o /tmp/hello
+  /tmp/hello

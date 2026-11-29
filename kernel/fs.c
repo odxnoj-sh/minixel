@@ -5,6 +5,7 @@
 struct inode {
 	int type, mode, links, refs, aux, pid, size;
 	const uchar *rom;
+	uint romsize;
 	uchar *pages[PAGES];
 };
 struct dent {
@@ -44,7 +45,8 @@ static int parent(int dir)
 
 static int attach(int dir, int node, const char *s)
 {
-	if (!*s || eq(s, ".") || eq(s, "..") || len(s) >= 32 || entry(dir, s) >= 0)
+	if (dir < 1 || dir >= NN || nodes[dir].type != DIR || node < 1 || node >= NN ||
+	    !*s || eq(s, ".") || eq(s, "..") || len(s) >= 32 || entry(dir, s) >= 0)
 		return -1;
 	for (int i = 0; i < ND; i++)
 		if (!names[i].ino) {
@@ -81,6 +83,7 @@ static void clear(int i)
 			n->pages[j] = 0;
 		}
 	n->rom = 0;
+	n->romsize = 0;
 	n->size = 0;
 }
 
@@ -104,7 +107,7 @@ static int walk(const char *s, int wantparent, char *last)
 {
 	if (!*s)
 		return -1;
-	int dir = *s == '/' ? 1 : cur->cwd;
+	int dir = *s == '/' ? 1 : cur ? cur->cwd : 0;
 	while (*s) {
 		while (*s == '/')
 			s++;
@@ -118,9 +121,11 @@ static int walk(const char *s, int wantparent, char *last)
 			part[n++] = *s++;
 		}
 		part[n] = 0;
-		if (nodes[dir].type != DIR || !(nodes[dir].mode & 0100))
+		if (dir < 1 || dir >= NN || nodes[dir].type != DIR || !(nodes[dir].mode & 0100))
 			return -1;
 		if (wantparent && !*s) {
+			if (eq(part, ".") || eq(part, ".."))
+				return -1;
 			copy(last, part, 32);
 			return dir;
 		}
@@ -128,6 +133,8 @@ static int walk(const char *s, int wantparent, char *last)
 			continue;
 		if (eq(part, "..")) {
 			dir = parent(dir);
+			if (!dir)
+				return -1;
 			continue;
 		}
 		if(dir==procroot&&cur&&eq(part,"self")){struct buf b={part,0,31};num(&b,cur->pid);part[b.n]=0;}
@@ -165,14 +172,21 @@ void fsinit(void)
 			panic("root directory");
 	int dev = lookup("/dev"), kern = lookup("/kern");
 	procroot = lookup("/proc");
-	const char *ds[] = { "cons", "null", "zero", "kbd", "serial" };
-	for (int i = 0; i < 5; i++) {
-		int id = create(dev, ds[i], DEV, i == 3 ? 0400 : 0600, i, 0);
+	const char *ds[] = { "cons", "null", "zero", "kbd", "serial", "vga" };
+	for (int i = 0; i < 6; i++) {
+		int id = create(dev, ds[i], DEV, i == 3 ? 0400 : i == 5 ? 0200 : 0600, i == 5 ? 8 : i, 0);
+		if (id < 0)
+			panic("root device creation");
 		if (!i)
 			cons = id;
 	}
+	if (hasfb && create(dev,"fb",DEV,0200,6,0) < 0)
+		panic("framebuffer device creation");
+	if (hasmouse && create(dev,"mouse",DEV,0400,7,0) < 0)
+		panic("mouse device creation");
 	for (int i = 0; knames[i]; i++)
-		create(kern, knames[i], INFO, (i == 14 || i==21) ? 0600 : 0400, i, 0);
+		if (create(kern, knames[i], INFO, (i == 14 || i==21) ? 0600 : 0400, i, 0) < 0)
+			panic("kernel information file creation");
 	nodes[dev].mode = nodes[kern].mode = nodes[procroot].mode = 0555;
 	uchar *p = _binary_build_root_start, *end = _binary_build_root_end;
 	while (p < end) {
@@ -186,6 +200,7 @@ void fsinit(void)
 		if (id < 0)
 			panic("root path");
 		nodes[id].rom = p + 68;
+		nodes[id].romsize = n;
 		nodes[id].size = n;
 		p += 68 + n;
 	}
@@ -193,6 +208,8 @@ void fsinit(void)
 
 int contents(int i, uint off, void *d, uint n)
 {
+	if (i < 1 || i >= NN || nodes[i].type != REG)
+		return -1;
 	struct inode *f = nodes + i;
 	if (off >= (uint)f->size)
 		return 0;
@@ -205,10 +222,14 @@ int contents(int i, uint off, void *d, uint n)
 			m = n;
 		if (f->pages[j])
 			memcpy(d, f->pages[j] + k, m);
-		else if (f->rom)
-			memcpy(d, f->rom + off, m);
-		else
-			memset(d, 0, m);
+		else {
+			uint r = f->rom && off < f->romsize ? f->romsize - off : 0;
+			if (r > m)
+				r = m;
+			if (r)
+				memcpy(d, f->rom + off, r);
+			memset((char *)d + r, 0, m - r);
+		}
 		d = (char *)d + m;
 		off += m;
 		n -= m;
@@ -217,7 +238,7 @@ int contents(int i, uint off, void *d, uint n)
 
 int executable(int i)
 {
-	return i > 0 && nodes[i].type == REG && (nodes[i].mode & 0100);
+	return i > 0 && i < NN && nodes[i].type == REG && (nodes[i].mode & 0100);
 }
 
 static int fdslot(int first)
@@ -238,8 +259,9 @@ static int opened(int node, int flags)
 			struct file *f = &files[i];
 			*f = (struct file) {.refs = 1,.node = node,.flags = flags };
 			struct inode *n = nodes + node;
+			if(n->type==DEV&&n->aux==6&&displayopen()<0){f->refs=0;return -1;}
 			if(n->type==NET){f->slot=netopen(n->aux);if(f->slot==-1){f->refs=0;return -1;}}
-			if (n->type == INFO) {
+			if (n->type == INFO && (flags & 3) != WR) {
 				f->snap = (void *)page();
 				if (!f->snap) {
 					f->refs = 0;
@@ -264,6 +286,7 @@ static void shut(struct proc *p, int fd)
 	if (!--f->refs) {
 		if (f->snap)
 			release(f->snap);
+		if(nodes[f->node].type==DEV&&nodes[f->node].aux==6)displayclose();
 		if(nodes[f->node].type==NET)netclose(f->slot);
 		nodes[f->node].refs--;
 		collect(f->node);
@@ -277,9 +300,8 @@ void rootfds(struct proc *p)
 	nodes[1].refs++;
 	for (int i = 0; i < NF; i++)
 		p->fd[i] = -1;
-	opened(cons, RD);
-	opened(cons, WR);
-	opened(cons, WR);
+	if (opened(cons, RD) != 0 || opened(cons, WR) != 1 || opened(cons, WR) != 2)
+		panic("init descriptors");
 }
 
 void inherit(struct proc *p, struct proc *q)
@@ -298,6 +320,8 @@ void closeall(struct proc *p)
 	for (int i = 0; i < NF; i++)
 		shut(p, i);
 	nodes[p->cwd].refs--;
+	collect(p->cwd);
+	p->cwd = 0;
 }
 
 void unproc(int pid)
@@ -382,19 +406,20 @@ static int transfer(struct file *f, int wr, char *d, uint size)
 			return peers ? retry() : 0;
 		if (size > m)
 			size = m;
-		for (uint i = 0; i < size; i++)
-			if (wr)
-				n->pages[0][(n->aux + n->size++) % PAGE] = d[i];
-			else {
-				d[i] = n->pages[0][n->aux];
-				n->aux = (n->aux + 1) % PAGE;
-				n->size--;
-			}
+        /* Ring transfer needs at most two contiguous copies. */
+        uint pos=wr?(n->aux+n->size)%PAGE:(uint)n->aux;
+        uint first=PAGE-pos;if(first>size)first=size;
+        char *buf=(char*)n->pages[0];
+        if(wr){memcpy(buf+pos,d,first);if(size>first)memcpy(buf,d+first,size-first);n->size+=size;}
+        else{memcpy(d,buf+pos,first);if(size>first)memcpy(d+first,buf,size-first);n->aux=(pos+size)%PAGE;n->size-=size;}
 		wakeio();
 		return size;
 	}
 	if (n->type == DEV) {
 		int id = n->aux;
+		if(id==6)return wr?displaywrite(d,size):-1;
+		if(id==7)return wr?-1:mouseread(d,size);
+		if(id==8){if(!wr||graphics)return -1;for(uint j=0;j<size;j++)vgaconsole(d[j]);return size;}
 		if (id == 5) {
 			if (!wr || size != 4 || d[0] != 's' || d[1] != 'y' || d[2] != 'n'
 			    || d[3] != 'c')
@@ -404,9 +429,19 @@ static int transfer(struct file *f, int wr, char *d, uint size)
 		if (wr) {
 			if (id == 3)
 				return -1;
-			if (id == 0 || id == 4)
-				for (uint j = 0; j < size; j++)
+			if (id == 0 || id == 4) {
+				/* At 115200 baud, 64 bytes take under one nominal PIT tick.
+				 * Let long writes return to ring 3 between chunks. */
+				if (size > 64)
+					size = 64;
+				for (uint j = 0; j < size; j++) {
+					if (id == 4 && !serial_available)
+						return j ? (int)j : -1;
 					console(d[j], id == 4);
+					if (id == 4 && !serial_available)
+						return j ? (int)j : -1;
+				}
+			}
 			return size;
 		}
 		if (id == 1)
@@ -416,12 +451,27 @@ static int transfer(struct file *f, int wr, char *d, uint size)
 			return size;
 		}
 		int c = input(id);
-		if(c<0){int rc=retry();if(id!=3)cur->wakeio=2;return rc;}
+		if (c < 0) {
+			if (id == 4 && !serial_available)
+				return -1;
+			int rc = retry();
+			if (id != 3 && serial_available)
+				cur->wakeio = 2;
+			return rc;
+		}
 		d[0] = c;
-		return 1;
+        uint done=1;if(id==3)while(done<size&&inputready(3)){
+            c=input(3);if(c<0)break;d[done++]=c;
+        }
+		return done;
 	}
 	if (n->type == INFO) {
-		if(wr&&n->aux==21&&!n->pid){if(size==4&&d[0]=='h'&&d[1]=='a'&&d[2]=='l'&&d[3]=='t'){for(;;)asm volatile("cli;hlt");}if(size==6&&!memcmp(d,"reboot",6)){for(int i=0;i<100000;i++)if(!(in(0x64)&2)){out(0x64,0xfe);break;}}return -1;}
+		if (wr && n->aux == 21 && !n->pid) {
+#ifdef MINIXEL_PANIC_TEST
+            if (size == 5 && !memcmp(d, "panic", 5))
+                panic("Manual kernel panic requested");
+#endif
+if(size==4&&d[0]=='h'&&d[1]=='a'&&d[2]=='l'&&d[3]=='t'){for(;;)asm volatile("cli;hlt");}if(size==6&&!memcmp(d,"reboot",6)){for(int i=0;i<100000;i++)if(!(in(0x64)&2)){out(0x64,0xfe);break;}}return -1;}
 		if (wr)
 			return n->pid == 0 && n->aux == 14 ? control(d, size) : -1;
 		uint m = f->size - f->pos;
@@ -433,6 +483,8 @@ static int transfer(struct file *f, int wr, char *d, uint size)
 	}
 	if (!wr) {
 		int m = contents(f->node, f->pos, d, size);
+		if (m < 0)
+			return -1;
 		f->pos += m;
 		return m;
 	}
@@ -501,7 +553,15 @@ int fsop(int op, uint a, uint b, uint c)
 {
 	char path[PATH], last[32], other[PATH];
 	int d=0, i, e;
-	if(op==ISATTY)return a<NF&&cur->fd[a]>=0&&files[cur->fd[a]].node==cons;
+	if(op==READY){if(a>=NF||cur->fd[a]<0)return -1;struct file*f=files+cur->fd[a];struct inode*n=nodes+f->node;
+ if((b!=RD&&b!=WR)||(b==RD&&(f->flags&3)==WR)||(b==WR&&(f->flags&3)==RD))return -1;
+ if(n->type==FIFO){
+  int peer=0;for(int j=0;j<NOPEN;j++)if(files[j].refs&&files[j].node==f->node&&(files[j].flags&3)==(b==WR?RD:WR)){peer=1;break;}
+  return b==WR?(!peer||(uint)n->size<PAGE):(!peer||n->size>0);
+ }
+ if(b==RD&&n->type==DEV&&(n->aux==0||n->aux==3||n->aux==4||n->aux==7))return inputready(n->aux);
+ return 1;}
+ if(op==ISATTY)return a<NF&&cur->fd[a]>=0&&files[cur->fd[a]].node==cons;
 	if (op == PIPE)
 		return pipefd(a);
 	if (op == GETCWD) {
@@ -509,7 +569,9 @@ int fsop(int op, uint a, uint b, uint c)
 		int at = PATH - 1;
 		rev[at] = 0;
 		i = cur->cwd;
-		while (i != 1) {
+		for (int depth = 0; i != 1; depth++) {
+			if (i < 1 || i >= NN || depth >= ND)
+				return -1;
 			for (e = 0; e < ND && names[e].ino != i; e++);
 			if (e == ND)
 				return -1;
@@ -600,9 +662,11 @@ int fsop(int op, uint a, uint b, uint c)
 	if (op == CHDIR) {
 		if (n->type != DIR || !(n->mode & 0100))
 			return -1;
-		nodes[cur->cwd].refs--;
-		cur->cwd = i;
+		int old = cur->cwd;
 		n->refs++;
+		cur->cwd = i;
+		nodes[old].refs--;
+		collect(old);
 		return 0;
 	}
 	if (op == STAT) {
@@ -625,7 +689,7 @@ int fsop(int op, uint a, uint b, uint c)
 	}
 	if (op == UNLINK || op == RMDIR) {
 		d = walk(path, 1, last);
-		if (d < 1 || !(nodes[d].mode & 0200) || (e = entry(d, last)) < 0)
+		if (d < 1 || !(nodes[d].mode & 0200) || (e = entry(d, last)) < 0 || names[e].ino != i)
 			return -1;
 		if (op == RMDIR) {
 			if (n->type != DIR || n->refs)
@@ -652,6 +716,8 @@ int snapshot(int saving)
 {
 	char data[256];
 	int home = lookup("/home");
+	if (home < 1)
+		return -1;
 	memset(savedid, 0, sizeof(savedid));
 	memset(savedent, 0, sizeof(savedent));
 	struct saved rec = { 0 };
@@ -761,17 +827,21 @@ void storedevice(void)
 static int protocols[3],connectiondirs[NETSLOTS];
 static const char*endpointnames[]={"ctl","data","local","remote","status"};
 int netdir(int slot,int kind,int opening){
+ if(slot<0||slot>=NETSLOTS||kind<NTCP||kind>NICMP)return -1;
  int parent=protocols[kind-NTCP];char label[2]={(char)('0'+slot),0};
  if(opening){int dir=create(parent,label,DIR,0555,0,0);if(dir<0)return -1;connectiondirs[slot]=dir;
- for(int j=0;j<NFIELDS;j++)if(create(dir,endpointnames[j],NET,j<2?0600:0400,NEND+slot*NFIELDS+j,0)<0){netdir(slot,kind,0);return -1;}return 0;}
+ for(int j=0;j<NFIELDS;j++)if(create(dir,endpointnames[j],NET,j<2?0600:0400,NEND+slot*NFIELDS+j,0)<0){netdir(slot,kind,0);return -1;}
+ return 0;}
  for(int e=0;e<ND;e++)if(names[e].ino&&names[e].dir==connectiondirs[slot])detach(e);
- int e=entry(parent,label);if(e>=0)detach(e);return 0;
+ int e=entry(parent,label);if(e>=0)detach(e);connectiondirs[slot]=0;return 0;
 }
 void networkfiles(void){
  if(!ethernet)return;
  int root=add("/net",DIR,0555,0),eth=create(root,"ether0",DIR,0555,0,0);
  const char*names[]={"addr","status","stats","ip","route","dns"};
  for(int i=0;i<6;i++)create(i<3?eth:root,names[i],NET,i<3?0400:0600,NADDR+i,0);
+ create(eth,"type",NET,0400,NTYPE,0);
+ for(int i=3;i<6;i++)create(eth,names[i],NET,0600,NADDR+i,0);
  const char*proto[]={"tcp","udp","icmp"};
  for(int i=0;i<3;i++){protocols[i]=create(root,proto[i],DIR,0555,0,0);create(protocols[i],"clone",NET,0400,NTCP+i,0);}
 }

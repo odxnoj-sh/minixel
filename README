@@ -12,8 +12,10 @@ make size       print artifact and runtime footprint measurements in bytes
 make package    test the image and write dist/SHA256SUMS
 make clean      remove build and distribution artifacts
 
-The BIOS ISO boots on its own. At the prompt, run ls /kern, ps, or
-cat /usr/share/architecture. Run cat /usr/share/abi for the native ABI.
+The BIOS ISO boots on its own. Interactive shells print a short greeting.
+At the prompt, run help for installed commands, ls /kern, ps, or
+cat /usr/share/architecture. Run
+cat /usr/share/abi for the native ABI.
 Run check to exercise process and memory protection in the guest.
 
 The optional disk is a raw IDE primary-master image. Use a working copy.
@@ -25,8 +27,9 @@ The local source archive includes the exact local mascot when present.
 Public redistribution permission for the artwork has not been established.
 The repository ignores root/usr/share/misc/mascot. Omit this file from
 public packages pending permission. A build without it supports text-only
-fetch. The guest font derives from Bitstream Courier 10 Pitch. See
-font/NOTICE. The pre-rasterized 8 by 16 rows are in font/courier.hex.
+fetch. The WM uses the Bunix 5x7 bitmap supplied by Kanan. See
+font/BUNIX-NOTICE. The text console uses the Courier bitmap; its license
+notice is retained.
 The host build packs them into VGA plane data. tools/raster.py recreates
 the rows from a supplied Courier10PitchBT-Roman PFB using Ghostscript.
 
@@ -40,3 +43,24 @@ archive includes the selected protocol code and required headers.
 Add -nic none for an isolated guest, or use
 -netdev user,id=lan -device rtl8139,netdev=lan for wired networking.
 shutdown halts the CPU. reboot resets the QEMU PC. Neither commits /home.
+
+Run wm at the text prompt with QEMU standard VGA and a PS/2 mouse. The
+text console remains the default; wm is optional. Escape returns to text
+mode. Windows tile automatically; Super+Enter opens msh and Super+Q
+closes the focused tile. Super+M minimizes; Super+F maximizes. See man wm.
+
+Optional modes: wm -r 1920x1080 -s 2 (or -s auto, 1, 2, 3).
+Use QEMU standard VGA with 16 MiB VRAM and 32 MiB guest RAM for
+1080p testing. These are suggested resources, not measured minimums.
+Escape exits wm; start it again to change mode or scale.
+
+Super+T toggles only the focused window between tiled and floating modes;
+its reserved tile remains empty while floating. Super+left drag moves,
+Super+right drag resizes, and Super+Shift+arrow resizes from the keyboard.
+Right-click offers orbit (wireframe cube) and beacon (pointer indicator).
+They are built-in WM utilities, not independent graphical processes.
+For a host-only geometry/rendering regression test: python3 tools/wmfasttest.py.
+On a Wayland host with SDL support, the following is a useful test setup:
+  SDL_VIDEODRIVER=wayland qemu-system-i386 -enable-kvm -cpu host -smp 1 \
+    -m 64M -vga none -device VGA,vgamem_mb=64 -display sdl -full-screen \
+    -cdrom dist/minixel.iso -boot d

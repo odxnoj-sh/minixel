@@ -15,8 +15,14 @@ static void nl(void)
 
 CMD(sync)
 {
+	if (ac != 1)
+		return 2;
 	int f = open("/dev/storectl", WR);
-	return f < 0 || write(f, "sync", 4) != 4;
+	if (f < 0)
+		return 1;
+	int rc = write(f, "sync", 4) != 4;
+	close(f);
+	return rc;
 }
 
 CMD(true)
@@ -32,8 +38,8 @@ CMD(false)
 CMD(echo)
 {
 	for (int i = 1; i < ac; i++) {
-		if (i > 1)
-			put(1, " ");
+		if (i > 1 && put(1, " ") < 0)
+			return 1;
 		if (put(1, av[i]) < 0)
 			return 1;
 	}
@@ -55,17 +61,15 @@ CMD(pwd)
 	char p[192];
 	if (S(GETCWD, p, sizeof(p), 0) < 0)
 		return 1;
-	put(1, p);
-	nl();
-	return 0;
+	return put(1, p) < 0 || put(1, "\n") < 0;
 }
 
 CMD(env)
 {
-	for (char **p = env; *p; p++) {
-		put(1, *p);
-		nl();
-	} return 0;
+	for (char **p = env; *p; p++)
+		if (put(1, *p) < 0 || put(1, "\n") < 0)
+			return 1;
+	return 0;
 }
 
 CMD(mkdir)
@@ -114,10 +118,18 @@ CMD(cp)
 	if (ac != 3 || stat(av[1], &a) < 0 || a.type != REG
 	    || (stat(av[2], &b) == 0 && a.ino == b.ino))
 		return 1;
-	int f = open(av[1], RD), g = open(av[2], WR | CREATE | TRUNC);
-	if (f < 0 || g < 0)
+	int f = open(av[1], RD);
+	if (f < 0)
 		return 1;
-	return stream(f, g);
+	int g = open(av[2], WR | CREATE | TRUNC);
+	if (g < 0) {
+		close(f);
+		return 1;
+	}
+	int rc = stream(f, g);
+	close(f);
+	close(g);
+	return rc;
 }
 
 CMD(touch)
@@ -135,7 +147,7 @@ CMD(touch)
 
 CMD(chmod)
 {
-	if (ac != 3)
+	if (ac != 3 || !*av[1])
 		return 1;
 	uint m = 0;
 	for (char *s = av[1]; *s; s++) {
@@ -695,19 +707,28 @@ CMD(tr)
 
 CMD(tee)
 {
-	int f[19], n;
-	for (int i = 1; i < ac; i++)
-		if ((f[i - 1] = open(av[i], WR | CREATE | TRUNC)) < 0)
-			return 1;
-	char b[512];
-	while ((n = read(0, b, 512)) > 0) {
-		if (send(1, b, n) < 0)
-			return 1;
-		for (int i = 1; i < ac; i++)
-			if (send(f[i - 1], b, n) < 0)
-				return 1;
+	int f[21], n, opened = 0, rc = 1;
+	if (ac > 22)
+		return 1;
+	for (int i = 1; i < ac; i++) {
+		int fd = open(av[i], WR | CREATE | TRUNC);
+		if (fd < 0)
+			goto done;
+		f[opened++] = fd;
 	}
-	return n < 0;
+	char b[512];
+	while ((n = read(0, b, sizeof(b))) > 0) {
+		if (send(1, b, n) < 0)
+			goto done;
+		for (int i = 0; i < opened; i++)
+			if (send(f[i], b, n) < 0)
+				goto done;
+	}
+	rc = n < 0;
+ done:
+	while (opened)
+		close(f[--opened]);
+	return rc;
 }
 
 static uchar counted[64];
@@ -847,8 +868,28 @@ CMD(printf)
 		} else if (*s == '%' && s[1] == '%') {
 			put(1, "%");
 			s++;
-		} else if (*s == '\\' && s[1] == 'n') {
-			nl();
+		} else if (*s == '\\' && s[1]) {
+			char c = s[1];
+			if (c == 'n')
+				nl();
+			else if (c == 't')
+				put(1, "\t");
+			else if (c == 'r')
+				put(1, "\r");
+			else if (c == 'b')
+				put(1, "\b");
+			else if (c == 'a')
+				put(1, "\a");
+			else if (c == 'v')
+				put(1, "\v");
+			else if (c == 'f')
+				put(1, "\f");
+			else if (c == '\\')
+				put(1, "\\");
+			else {
+				send(1, "\\", 1);
+				send(1, &c, 1);
+			}
 			s++;
 		} else
 			send(1, s, 1);
@@ -980,7 +1021,7 @@ CMD(fetch)
 			p++;
 		if (i < 9 && v[i]) {
 			if (width)
-				while (n++ < width + 2)
+				while (n++ < width + 1)
 					put(1, " ");
 			put(1, label[i]);
 			if (i) {
@@ -1006,10 +1047,119 @@ CMD(tty){(void)ac;(void)av;if(!S(ISATTY,0,0,0)){put(1,"not a tty\n");return 1;}p
 CMD(date){(void)ac;(void)av;return show("/kern/rtc");}
 CMD(clear){(void)ac;(void)av;return put(1,"\f")<0;}
 CMD(man){char path[96];if(ac!=2){put(2,"usage: man topic\n");return 2;}int valid=1;for(char*p=av[1];*p;p++)if(*p=='/')valid=0;if(valid&&join(path,96,"/usr/share/man",av[1])==0&&!show(path))return 0;put(2,"man: no entry for ");put(2,av[1]);nl();return 1;}
+CMD(help)
+{
+	if (ac == 2)
+		return u_man(ac, av);
+	if (ac != 1) {
+		put(2, "usage: help [topic]\n");
+		return 2;
+	}
+	put(1, "MINIXEL installed commands (* = manual):\n");
+	int f = open("/bin", RD), col = 0;
+	struct dirent d;
+	char path[96];
+	while (f >= 0 && readdir(f, &d) > 0) {
+		int documented = 0;
+		if (join(path, 96, "/usr/share/man", d.name) == 0) {
+			int m = open(path, RD);
+			if (m >= 0) {
+				close(m);
+				documented = 1;
+			}
+		}
+		int n = len(d.name) + documented;
+		if (col && col + n + 1 > 76) {
+			nl();
+			col = 0;
+		}
+		if (col) {
+			put(1, " ");
+			col++;
+		}
+		put(1, d.name);
+		if (documented)
+			put(1, "*");
+		col += n;
+	}
+	if (f >= 0)
+		close(f);
+	nl();
+	put(1, "Builtins:");
+	const char *builtins[] = { "cd", "exit", "export" };
+	for (uint i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++) {
+		int documented = 0;
+		if (join(path, 96, "/usr/share/man", builtins[i]) == 0) {
+			int m = open(path, RD);
+			if (m >= 0) {
+				close(m);
+				documented = 1;
+			}
+		}
+		put(1, " ");
+		put(1, builtins[i]);
+		if (documented)
+			put(1, "*");
+	}
+	nl();
+	put(1, "* documented; use man TOPIC or help TOPIC.\n");
+	return 0;
+}
 CMD(yes){while(1){if(ac==1){if(put(1,"y\n")<0)return 1;}else if(u_echo(ac,av))return 1;}}
 CMD(strings){int f=ac>1?open(av[1],RD):0;char b[256],first[4];int r,k=0;while((r=read(f,b,256))>0)for(int i=0;i<r;i++){char c=b[i];if(c>=32&&c<127){if(k<4){first[k++]=c;if(k==4)send(1,first,4);}else send(1,&c,1);}else{if(k==4)nl();k=0;}}if(k==4)nl();return r<0;}
 CMD(more){if(!S(ISATTY,1,0,0))return u_cat(ac,av);int f=ac>1?open(av[1],RD):0,k=open("/dev/cons",RD),rows=0;char b;int r;while((r=read(f,&b,1))>0){send(1,&b,1);if(b=='\n'&&++rows==23){put(1,"--More--");char key;if(read(k,&key,1)!=1||key=='q')return 0;put(1,"\r        \r");rows=0;}}return r<0;}
-CMD(time){if(ac<2)return 2;char b[96];if(get("/kern/uptime",b,96)<0)return 1;int start=integer(value(b,"ticks"));int p=fork(),rc;if(!p){run(av+1,env);exit(127);}if(p<0||wait(p,&rc)<0||get("/kern/uptime",b,96)<0)return 1;put(2,"elapsed_ticks ");number(2,integer(value(b,"ticks"))-start);put(2,"\n");return rc;}
+static int tickvalue(uint *t)
+{
+	char b[96];
+	if (get("/kern/uptime", b, sizeof(b)) < 0)
+		return -1;
+	char *s = value(b, "ticks");
+	if (!s || !*s)
+		return -1;
+	uint n = 0;
+	for (; *s; s++) {
+		if (*s < '0' || *s > '9' || n > (0xffffffffu - (*s - '0')) / 10)
+			return -1;
+		n = n * 10 + (*s - '0');
+	}
+	*t = n;
+	return 0;
+}
+CMD(time)
+{
+	uint start, end;
+	if (ac < 2)
+		return 2;
+	if (tickvalue(&start) < 0)
+		return 1;
+	int p = fork(), rc;
+	if (!p) {
+		run(av + 1, env);
+		exit(127);
+	}
+	if (p < 0 || wait(p, &rc) != p || tickvalue(&end) < 0)
+		return 1;
+	put(2, "elapsed_ticks ");
+	number(2, end - start);
+	put(2, "\n");
+	return rc;
+}
+CMD(panic)
+{
+	if (ac != 1) {
+		put(2, "usage: panic\n");
+		return 2;
+	}
+	int f = open("/kern/power", WR);
+	if (f >= 0) {
+		int rc = write(f, "panic", 5);
+		close(f);
+		if (rc == 5)
+			return 0;
+	}
+	put(2, "panic: disabled (build with PANIC_TEST=1)\n");
+	return 1;
+}
 CMD(shutdown){(void)ac;(void)av;int f=open("/kern/power",WR);return f<0||put(f,"halt")<0;}
 CMD(reboot){(void)ac;(void)av;int f=open("/kern/power",WR);return f<0||put(f,"reboot")<0;}
 int main(int ac, char **av)

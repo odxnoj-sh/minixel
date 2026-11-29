@@ -1,7 +1,7 @@
 import gzip,io,os,tarfile
 from pathlib import Path
 files=[Path(name) for name in ('Makefile','.gitignore','STATUS','README','abi.h','netabi.h')]
-for directory,patterns in {'kernel':['*.S','*.c','*.h','*.ld'],'user':['*.S','*.c','*.h','*.ld'],'font':['NOTICE','courier.hex'],'tools':['*.py'],'root':['etc/version','usr/share/architecture','usr/share/abi','usr/share/misc/mascot']}.items():
+for directory,patterns in {'kernel':['*.S','*.c','*.h','*.ld'],'user':['*.S','*.c','*.h','*.ld'],'font':['NOTICE','courier.hex','BUNIX-NOTICE','bunix.hex'],'tools':['*.py'],'root':['etc/version','usr/share/architecture','usr/share/abi','usr/share/misc/mascot']}.items():
     for pattern in patterns:files.extend(Path(directory).glob(pattern))
 files.extend(p for tree in ('vendor','port') for p in Path(tree).rglob('*') if p.is_file())
 files.extend(Path('root/usr/share/man').glob('*'))

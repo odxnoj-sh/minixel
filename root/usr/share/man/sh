@@ -1,3 +1,5 @@
 sh [script] or sh -c command. Use quotes to group words, export to set
 environment variables, and pipes or redirections to connect descriptors.
 Separate commands with semicolons. && and || test the previous exit status.
+Interactive sh and sh -i print a greeting and offer history and line editing.
+Ctrl-C cancels the input line; foreground job interruption is not supported.

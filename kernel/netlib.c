@@ -53,7 +53,7 @@ int atoi(const char *s)
 {
 	int v = 0;
 	while (*s >= '0' && *s <= '9') {
-		if (v > 214748363)
+		if (v > (2147483647 - (*s - '0')) / 10)
 			return -1;
 		v = 10 * v + *s++ - '0';
 	}

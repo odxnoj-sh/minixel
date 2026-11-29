@@ -15,7 +15,9 @@ int main(int ac, char **av)
 			S(SLEEP, 100, 0, 0);
 			continue;
 		}
-		int s;
-		while (wait(-1, &s) != p);
+		int s = 0, child;
+		while ((child = wait(-1, &s)) >= 0 && child != p);
+		if (child < 0 || s == 127)
+			S(SLEEP, 100, 0, 0);
 	}
 }

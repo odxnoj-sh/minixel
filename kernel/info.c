@@ -1,7 +1,7 @@
 #include "k.h"
 const char *sysnames[NSYS] =
     { "", "read", "write", "open", "close", "fork", "exec", "wait", "exit", "getpid", "pipe", "dup",
-"chdir", "getcwd", "stat", "mkdir", "unlink", "link", "readdir", "sleep", "kill", "chmod", "rmdir","sbrk","isatty" };
+"chdir", "getcwd", "stat", "mkdir", "unlink", "link", "readdir", "sleep", "kill", "chmod", "rmdir","sbrk","isatty","ready" };
 void word(struct buf *b, const char *s)
 {
 	while (*s && b->n < b->cap)
@@ -32,7 +32,7 @@ struct record {
 	uint seq, tick, pid, type, a, b, c, d;
 };
 static struct record ring[80];
-static uint seq, count, lost, target, owner;
+static uint seq, head, count, lost, target, owner;
 static int pending;
 void tracefork(int pid)
 {
@@ -60,7 +60,8 @@ void event(int type, uint a, uint b, uint c, uint d)
 	if (!target || !cur || (target != (uint)cur->pid && target != 0xffffffff))
 		return;
 	if(type==TENTER&&a<NSYS)summary[a]++;
-	ring[seq % 80] = (struct record) { seq + 1, ticks, cur->pid, type, a, b, c, d };
+	ring[head] = (struct record) { seq + 1, ticks, cur->pid, type, a, b, c, d };
+	head = (head + 1) % 80;
 	seq++;
 	if (count == 80)
 		lost++;
@@ -96,7 +97,7 @@ int control(const char *s, int n)
 	else
 		return -1;
 	owner = cur->pid;
-	memset(summary,0,sizeof(summary));seq = count = lost = 0;
+	memset(summary,0,sizeof(summary));seq = head = count = lost = 0;
 	return size;
 }
 
@@ -155,7 +156,7 @@ int info(int id, int pid, char *s, int cap)
 	}
 	switch (id) {
 	case 0:
-		word(b, "MINIXEL 0.2.1\n");
+		word(b, "MINIXEL 0.3-dev\n");
 		break;
 	case 1:
 		word(b, "i686\n");
@@ -176,7 +177,7 @@ int info(int id, int pid, char *s, int cap)
 	case 5:
 		field(b, "ticks", ticks);
 		field(b, "hz", 100);
-		field(b, "seconds", ticks / 100);
+		field(b, "seconds", uptime_seconds);
 		break;
 	case 6:
 		field(b, "total", memtotal);
@@ -212,7 +213,9 @@ int info(int id, int pid, char *s, int cap)
 			field(b, sysnames[i], calls[i]);
 		break;
 	case 11:
-		word(b, "cons vga-serial\nkbd i8042\nserial com1\nnull discard\nzero fill\n");
+		word(b, "cons vga-serial\nkbd i8042\nnull discard\nzero fill\n");
+		word(b, serial_available ? "serial com1\n" : "serial unavailable\n");
+		if(hasfb)word(b,"fb bochs-vga\n");if(hasmouse)word(b,"mouse i8042\n");
 		if(ethernet)word(b,"ether0 rtl8139\n");
 		if (mounted)
 			word(b, "storectl ata-pio\n");
@@ -224,7 +227,7 @@ int info(int id, int pid, char *s, int cap)
 			int at = cap;
 			uint omitted = count;
 			while (omitted) {
-				struct record *r = &ring[(seq - count + omitted - 1) % 80];
+				struct record *r = &ring[(head + 80 - count + omitted - 1) % 80];
 				char line[128];
 				struct buf linebuf = { line, 0, sizeof(line) };
 				struct buf *b = &linebuf;

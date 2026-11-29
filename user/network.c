@@ -245,10 +245,23 @@ static int resolve(const char *name, const char *server, char *result)
 #define CMD(x) static int __attribute__((unused)) u_##x(int ac,char**av)
 static int failure(const char*s,int rc){put(2,s);put(2,"\n");return rc;}
 static int address(char*ip,char**mask){if(get("/net/ip",ip,64)<0)return -1;char*p=ip;while(*p&&*p!=' ')p++;if(!*p)return -1;*p++=0;*mask=p;return 0;}
+static int device(const char*name,char*type){char dir[64],p[96];for(const char*s=name;*s;s++)if(*s=='/')return -1;return join(dir,64,"/net",name)||join(p,96,dir,"type")?-1:get(p,type,24);}
+static int listif(int wireless){int f=open("/net",RD),count=0;struct dirent d;while(f>=0&&readdir(f,&d)>0){char t[24];if(device(d.name,t)<0||(wireless&&!eq(t,"wireless")))continue;put(1,d.name);put(1," ");put(1,t);put(1,"\n");count++;}if(f>=0)close(f);return count;}
+CMD(wifi){if(ac>2||(ac==2&&!eq(av[1],"status")&&!eq(av[1],"scan")&&!eq(av[1],"connect")&&!eq(av[1],"disconnect")))return failure("usage: wifi [status|scan|connect|disconnect]",2);
+ if(!listif(1))return failure("wifi: no wireless interface",1);
+ return ac==1||eq(av[1],"status")?0:failure("wifi: operation unsupported",1);}
 CMD(ifconfig){
- if(ac==1){char ip[64],*mask,mac[32],state[64];if(address(ip,&mask)||get("/net/ether0/addr",mac,32)<0||get("/net/ether0/status",state,64)<0)return failure("ifconfig: interface unavailable",1);
- put(1,"ether0\n  ether ");put(1,mac);put(1,"\n  inet ");put(1,ip);put(1," netmask ");put(1,mask);put(1,"\n  ");put(1,state);put(1,"\n");return 0;}
- if(ac!=3)return failure("usage: ifconfig [address mask]",2);char s[64]="";if(add(s,64,av[1])||add(s,64," ")||add(s,64,av[2])||set("/net/ip",s))return failure("ifconfig: invalid configuration or interface unavailable",1);return 0;
+ if(ac==2&&eq(av[1],"-l")){listif(0);return 0;}
+ const char*name="ether0";if(ac==2||ac==4){name=av[1];char t[24];if(device(name,t)<0)return failure("ifconfig: unknown interface",1);av++;ac--;}
+ char dir[64],path[80],ip[64],mac[32],state[64];if(join(dir,64,"/net",name))return 1;
+ if(ac==1){join(path,80,dir,"addr");if(get(path,mac,32)<0)goto unavailable;
+ join(path,80,dir,"ip");if(get(path,ip,64)<0)goto unavailable;char*mask=ip;while(*mask&&*mask!=' ')mask++;if(!*mask)goto unavailable;*mask++=0;
+ join(path,80,dir,"status");if(get(path,state,64)<0)goto unavailable;
+ put(1,name);put(1,"\n  ether ");put(1,mac);put(1,"\n  inet ");put(1,ip);put(1," netmask ");put(1,mask);put(1,"\n  ");put(1,state);put(1,"\n");return 0;}
+ if(ac!=3)return failure("usage: ifconfig [interface] [address mask | dns resolver]",2);
+ if(eq(av[1],"dns")){join(path,80,dir,"dns");if(set(path,av[2]))goto unavailable;return 0;}
+ char config[64]="";join(path,80,dir,"ip");if(add(config,64,av[1])||add(config,64," ")||add(config,64,av[2])||set(path,config))goto unavailable;return 0;
+unavailable:return failure("ifconfig: invalid configuration or interface unavailable",1);
 }
 CMD(route){
  if(ac==2&&eq(av[1],"-n")){char ip[64],*mask,gw[32];if(address(ip,&mask)||get("/net/route",gw,32)<0)return failure("route: interface unavailable",1);
@@ -263,25 +276,15 @@ CMD(netstat)
 	return show("/kern/network");
 }
 
-CMD(dhclient)
-{
-	(void) av;
-	if (ac != 1 || set("/net/ip", "dhcp"))
-		return 1;
-	char ip[64];
-	for (int i = 0; i < 120; i++) {
-		char status[64];
-		if (get("/net/ether0/status", status, 64) > 0 && eq(status, "link up\nlease bound")
-		    && get("/net/ip", ip, 64) > 0) {
-			put(1, ip);
-			put(1, "\n");
-			return 0;
-		}
-		S(SLEEP, 10, 0, 0);
-	}
-	return 1;
+CMD(dhclient){
+ int release=ac>1&&eq(av[1],"-r");int index=1+release;
+ if(ac>index+1)return failure("usage: dhclient [-r] [interface]",2);
+ const char*name=ac>index?av[index]:"ether0";char type[24],dir[64],path[80],state[80];
+ if(device(name,type)<0||join(dir,64,"/net",name)||join(path,80,dir,"ip")||join(state,80,dir,"status"))return failure("dhclient: unknown interface",1);
+ if(set(path,release?"release":"dhcp"))return failure("dhclient: configuration failed",1);
+ if(release)return 0;
+ for(int i=0;i<120;i++){char status[64],ip[64];if(get(state,status,64)>0&&eq(status,"link up\nlease bound")&&get(path,ip,64)>0){put(1,ip);put(1,"\n");return 0;}S(SLEEP,10,0,0);}return failure("dhclient: lease timeout",1);
 }
-
 CMD(host)
 {
 	char ip[16];
@@ -295,6 +298,7 @@ CMD(host)
 CMD(ping){
  int count=1;if(ac==4&&eq(av[1],"-c"))count=integer(av[2]);else if(ac!=2)count=0;
  if(count<1||count>65535)return failure("usage: ping [-c 1..65535] host",2);
+ struct stat st;if(stat("/net/icmp/clone",&st)<0)return failure("ping: no supported network interface",1);
  char ip[16];if(resolve(av[ac-1],0,ip))return failure("ping: cannot resolve host",1);
  struct chan c;if(dial(&c,"icmp",ip,"1"))return failure("ping: cannot open ICMP connection",1);
  uchar payload[56]={0},reply[64];int sent=0,received=0;

@@ -25,7 +25,7 @@ static void copyline(char *d, const char *s)
 
 static int insert(int at, const char *s)
 {
-	if (count == LINES)
+	if (count >= LINES || at < 0 || at > count || len(s) >= WIDTH)
 		return -1;
 	for (int i = count; i > at; i--)
 		copyline(lines[i], lines[i - 1]);

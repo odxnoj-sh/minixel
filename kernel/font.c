@@ -1,5 +1,5 @@
 #include "k.h"
-extern uchar _binary_build_font_start[];
+extern uchar _binary_build_consolefont_start[];
 static void reg(ushort port, uchar i, uchar v)
 {
 	out(port, i);
@@ -18,7 +18,7 @@ void fontload(void)
 	volatile uchar *v = (void *)0xa0000;
 	for (int c = 32; c < 127; c++)
 		for (int y = 0; y < 16; y++)
-			v[32 * c + y] = _binary_build_font_start[(c - 32) * 16 + y];
+			v[32 * c + y] = _binary_build_consolefont_start[(c - 32) * 16 + y];
 	reg(0x3c4, 0, 1);
 	reg(0x3c4, 2, 3);
 	reg(0x3c4, 4, 3);

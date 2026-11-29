@@ -44,11 +44,12 @@ static err_t sendframe(struct netif *n, struct pbuf *p)
 {
 	(void) n;
 	uint slot = txnext % 4, len = p->tot_len;
-	if (len > 1514)
+	if (len < 14 || len > 1514)
 		return ERR_BUF;
 	if (!(rd32(io + 0x10 + 4 * slot) & 0x2000))
 		return ERR_MEM;
-	pbuf_copy_partial(p, tx[slot], len, 0);
+	if (pbuf_copy_partial(p, tx[slot], len, 0) != len)
+		return ERR_BUF;
 	if (len < 60) {
 		memset(tx[slot] + len, 0, 60 - len);
 		len = 60;
@@ -83,7 +84,7 @@ void netinit(void)
 			continue;
 		wr32(0xcf8, cfg + 16);
 		uint bar = rd32(0xcfc);
-		if (!(bar & 1) || bar > 65535)
+		if (!(bar & 1) || (bar & ~3u) < 0x100 || (bar & ~3u) > 0xff00)
 			return;
 		io = bar & ~3u;
 		wr32(0xcf8, cfg + 4);
@@ -107,7 +108,7 @@ void netinit(void)
 			return;
 		netif_set_default(&nic);
 		netif_set_up(&nic);
-		netif_set_link_up(&nic);
+		if(!(in(io+0x58)&4))netif_set_link_up(&nic);
 		ethernet = 1;
 		return;
 	}
@@ -117,6 +118,7 @@ void netpoll(void)
 {
 	if (!ethernet)
 		return;
+	if((ticks%10)==0){int link=!(in(io+0x58)&4);if(link&&!netif_is_link_up(&nic))netif_set_link_up(&nic);else if(!link&&netif_is_link_up(&nic))netif_set_link_down(&nic);}
 	for (int packet = 0; packet < 8 && !(in(io + 0x37) & 1); packet++) {
 		asm volatile ("":::"memory");
 		ushort *h = (void *) (rx + rxpos);
@@ -304,7 +306,7 @@ int netopen(int id)
 
 void netclose(int slot)
 {
-	if (slot >= 0 && !--con[slot].refs) {
+	if (slot >= 0 && slot < NETSLOTS && con[slot].refs && !--con[slot].refs) {
 		netdir(slot, con[slot].kind, 0);
 		disconnect(con + slot);
 	}
@@ -343,7 +345,7 @@ static int parseport(const char *s)
 		if (p > 65535)
 			return -1;
 	}
-	return p ? p : -1;
+	return p ? (int)p : -1;
 }
 
 static int ctl(struct conn *c, char *s)
@@ -380,8 +382,13 @@ static int ctl(struct conn *c, char *s)
 	}
 	if (c->kind == NUDP) {
 		c->u = udp_new();
-		if (!c->u || udp_connect(c->u, &c->peer, port) != ERR_OK)
+		if (!c->u)
 			return -1;
+		if (udp_connect(c->u, &c->peer, port) != ERR_OK) {
+			udp_remove(c->u);
+			c->u = 0;
+			return -1;
+		}
 		udp_recv(c->u, received, c);
 		c->state = 2;
 	}
@@ -478,6 +485,8 @@ static int data(struct conn *c, int wr, char *d, uint n)
 int netio(int id, int slot, int wr, char *d, uint n, int *pos)
 {
 	int f = id >= NEND ? (id - NEND) % NFIELDS : -1;
+	if (slot >= NETSLOTS || (id >= NEND && (slot < 0 || !con[slot].refs)))
+		return -1;
 	struct conn *c = slot >= 0 ? con + slot : 0;
 	if (f == NDATA)
 		return data(c, wr, d, n);
@@ -489,7 +498,8 @@ int netio(int id, int slot, int wr, char *d, uint n, int *pos)
 		s[n] = 0;
 		if (n && s[n - 1] == '\n')
 			s[n - 1] = 0;
-		if (id == NIP && eq(s, "dhcp")) {
+		if(id==NIP&&eq(s,"release")){dhcp_release_and_stop(&nic);netif_set_addr(&nic,IP4_ADDR_ANY4,IP4_ADDR_ANY4,IP4_ADDR_ANY4);dns_setserver(0,IP_ADDR_ANY);}
+		else if (id == NIP && eq(s, "dhcp")) {
 			if (dhcp_start(&nic) != ERR_OK)
 				return -1;
 		} else if (id == NIP) {
@@ -534,7 +544,7 @@ int netio(int id, int slot, int wr, char *d, uint n, int *pos)
 		}
 	} else if (id == NSTATS) {
 		netinfo(&b);
-	} else if (id == NSTATUS) {
+	} else if(id==NTYPE){word(&b,"ethernet");} else if (id == NSTATUS) {
 		word(&b, (in(io + 0x58) & 4) ? "link down" : "link up");
 		word(&b, dhcp_supplied_address(&nic) ? "\nlease bound" : "\nlease unbound");
 	} else if (id == NIP) {

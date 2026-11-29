@@ -1,6 +1,7 @@
 #include "k.h"
 struct proc procs[NP], *cur;
-uint ticks, irqs[16], calls[NSYS], switches;
+uint ticks, irqs[16], calls[NSYS], switches, uptime_seconds;
+static uint second_ticks;
 static int nextpid = 1;
 static char args[2][MAXARG][MAXSTR];
 static int argc[2];
@@ -134,7 +135,9 @@ static int load(struct proc *p, const char *path)
 		word(&b, args[0][i]);
 	}
 	p->args[b.n] = 0;
-	*p->f = (struct frame) {.eip = h.entry,.esp = sp,.cs = 27,.ss = 35,.flags = 0x202 };
+	*p->f = (struct frame) {.eip = h.entry,.esp = sp,.cs = 27,.ss = 35,.flags = 0x202,
+	    .ds = 35, .es = 35, .fs = 35, .gs = 35 };
+	fpreset(p);
 	return 0;
       bad:drop(t);
 	return -1;
@@ -174,6 +177,8 @@ static int clone(void)
 	inherit(p, cur);
 	p->brkbase=cur->brkbase;p->brkend=cur->brkend;
 	p->parent = cur->pid;
+	fpsave(cur);
+	memcpy(p->fp, cur->fp, sizeof(p->fp));
 	*p->f = *cur->f;
 	p->f->eax = 0;
 	copy(p->name, cur->name, 32);
@@ -278,11 +283,12 @@ static int dispatch(int op, uint a, uint b, uint c)
 	case WAIT:
 		return waitchild(a, b);
 	case SLEEP:
-		if (a > 0x7fffffff)
+		if (a > 0x7fffffff || b > 1)
 			return -1;
 		cur->wake = ticks + a;
-		cur->wakeio = 0;
-		cur->state = a ? BLOCK : RUN;
+        /* Optional interruptible idle: wake on pipe/input IRQ or timeout. */
+        cur->wakeio = b==1 ? 3 : 0;
+        cur->state = a && !(b==1&&(inputready(3)||inputready(7))) ? BLOCK : RUN;
 		return 0;
 	case KILL:
 		for (int i = 0; i < NP; i++)
@@ -292,8 +298,12 @@ static int dispatch(int op, uint a, uint b, uint c)
 				return 0;
 			}
 		return -1;
-	default:
+	case READ: case WRITE: case OPEN: case CLOSE: case PIPE: case DUP:
+	case CHDIR: case GETCWD: case STAT: case MKDIR: case UNLINK: case LINK:
+	case READDIR: case CHMOD: case RMDIR: case ISATTY: case READY:
 		return fsop(op, a, b, c);
+	default:
+		return -1;
 	}
 }
 
@@ -305,15 +315,22 @@ struct frame *trap(struct frame *f)
 		irqs[v - 32]++;
 		event(TIRQ, v - 32, 0, 0, 0);
 		if (v == 32) {
-			ticks++;netpoll();
-			if ((f->cs & 3) == 3)
+			ticks++;
+			if (++second_ticks == 100) {
+				second_ticks = 0;
+				uptime_seconds++;
+			}
+            /* Recover pending controller bytes even if an IRQ edge was lost. */
+            if(in(0x64)&1){keyirq();wakeio();}
+            netpoll();
+			if ((f->cs & 3) == 3 && cur)
 				cur->ticks++;
 			for (int i = 0; i < NP; i++)
 				if (procs[i].state == BLOCK
-				    && ((procs[i].wakeio==2 && (in(0x3fd)&1)) || ((procs[i].wakeio==0||procs[i].wakeio==3) && (int)(ticks - procs[i].wake) >= 0)))
+				    && ((procs[i].wakeio==2 && (!serial_available || inputready(4))) || ((procs[i].wakeio==0||procs[i].wakeio==3) && (int)(ticks - procs[i].wake) >= 0)))
 					procs[i].state = RUN;
 		}
-		if (v == 33) {
+		if (v == 33 || v==44) {
 			keyirq();
 			wakeio();
 		}
@@ -323,8 +340,11 @@ struct frame *trap(struct frame *f)
 		if ((f->cs & 3) == 0)
 			return f;
 	}
-	if (!cur)
-		panic("early trap");
+	/* A supervisor exception must never replace the saved user frame. */
+	if ((f->cs & 3) != 3)
+		panictrap(f);
+	if (!cur || cur->state != RUN)
+		panic("trap without runnable process");
 	cur->f = f;
 	if (v == 128) {
 		uint op = f->eax;
@@ -344,21 +364,7 @@ struct frame *trap(struct frame *f)
 			f->eax = -1;
 		if (cur->state == RUN)
 			return f;
-	} else if (v < 32) {
-		if ((f->cs & 3) != 3) {
-			char msg[120];
-			struct buf b = { msg, 0, 119 };
-			field(&b, "kernel exception", v);
-			field(&b, "eip", f->eip);
-			field(&b, "error", f->error);
-			if (v == 14) {
-				uint cr2;
-				asm volatile ("mov %%cr2,%0":"=r" (cr2));
-				field(&b, "fault_address", cr2);
-			}
-			msg[b.n] = 0;
-			panic(msg);
-		}
+	} else if (v < 32 || v >= 48) {
 		uint addr = 0;
 		if (v == 14) {
 			asm volatile ("mov %%cr2,%0":"=r" (addr));
@@ -375,6 +381,9 @@ struct frame *trap(struct frame *f)
 					event(TSWITCH, p->pid, 0, 0, 0);
 					p->switches++;
 					switches++;
+					if (cur->state != ZOMBIE)
+						fpsave(cur);
+					fprestore(p);
 				}
 				cur = p;
 				activate(p);

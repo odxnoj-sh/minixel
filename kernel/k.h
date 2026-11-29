@@ -9,7 +9,7 @@
 #define MAXSTR 128
 #define PATH 192
 struct frame {
-	uint edi, esi, ebp, sp, ebx, edx, ecx, eax, vector, error, eip, cs, flags, esp, ss;
+	uint edi, esi, ebp, sp, ebx, edx, ecx, eax, gs, fs, es, ds, vector, error, eip, cs, flags, esp, ss;
 };
 enum { UNUSED, RUN, BLOCK, ZOMBIE };
 struct proc {
@@ -18,11 +18,17 @@ struct proc {
 	uint ticks, switches, wake, *pd, *pt;
 	struct frame *f;
 	char name[32], args[1536];
-	uint stack[1536];
+	uchar fp[512] __attribute__((aligned(16)));
+	uint stack[1536] __attribute__((aligned(16)));
 };
 extern struct proc procs[NP], *cur;
 extern uint ticks, irqs[16], calls[NSYS], switches, memtotal, usable, used, limit;
+extern uint uptime_seconds;
 extern char cpu[16];
+void fpinit(uint);
+void fpsave(struct proc *);
+void fprestore(struct proc *);
+void fpreset(struct proc *);
 extern uint signature;
 static inline void out(ushort p, uchar v)
 {
@@ -41,8 +47,11 @@ void *memcpy(void *, const void *, uint);
 int len(const char *);
 int eq(const char *, const char *);
 void copy(char *, const char *, int);
-void panic(const char *);
+void panic(const char *) __attribute__((noreturn));
+void panictrap(const struct frame *) __attribute__((noreturn));
+extern int serial_available;
 void console(int, int);
+void vgaconsole(int);
 int input(int);
 void hw(void);
 void kstack(uint);
@@ -66,6 +75,7 @@ void procinit(void);
 struct frame *trap(struct frame *);
 void enter(struct frame *) __attribute__((noreturn));
 void wakeio(void);
+void keyirq(void);
 int retry(void);
 void event(int, uint, uint, uint, uint);
 int info(int, int, char *, int);
@@ -100,3 +110,11 @@ int netio(int,int,int,char*,uint,int*);void netinfo(struct buf*);
 int netdir(int,int,int);void networkfiles(void);
 extern uint schedules;int grow(int);
 int memcmp(const void*,const void*,uint);void rtcinfo(struct buf*);
+extern int hasfb,hasmouse,graphics;
+void fontload(void);void displayprobe(void);int displayopen(void);
+void displayclose(void);int displaywrite(char*,uint);
+int mouseread(void*,uint);int inputready(int);
+
+/* Supervisor-only mapping of the first 4 MiB of the VGA PCI BAR. */
+#define VGA_LFB 0xe0000000u
+int mapvga(uint);

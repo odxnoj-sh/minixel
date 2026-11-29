@@ -1,0 +1,4 @@
+fetch [-l | -n]
+Show the MINIXEL mascot beside the current user, release, kernel,
+architecture, processor, uptime, memory, shell and process count.
+-l prints only the mascot. -n omits the mascot and prints only fields.

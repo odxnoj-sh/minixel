@@ -6,7 +6,7 @@ void main(void)
 	hw();
 	fontload();
 	memory();
-	fsinit();
+	displayprobe();fsinit();
 	storageinit();
 	storedevice();
 	netinit();networkfiles();procinit();

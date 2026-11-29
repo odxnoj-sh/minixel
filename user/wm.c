@@ -1,0 +1,766 @@
+#include "u.h"
+static int W=640,H=480,scale=1,COLS=106;
+#define U(n) ((n)*scale)
+#define BAR U(16)
+#define TBAR U(12)
+#define GAP U(gap)
+#define CW U(6)
+#define CH U(10)
+#define MENU_W U(122)
+#define MENU_H U(79)
+#define SETTINGS_W U(222)
+#define SETTINGS_H U(142)
+#define WINDOWS 4
+#define HISTORY 64
+#define KEYQ 128
+#define BLACK 0
+#define TEXT 1
+#define TITLE_ACTIVE 2
+#define BORDER 3
+#define FOCUS_BORDER 4
+#define TITLE_INACTIVE 5
+#define WHITE 7
+#define FRAME_BYTES (W*H)
+static uchar *pixels;
+static char *history;
+static const char *notice;
+extern uchar _binary_build_font_start[];
+struct rect {int x,y,w,h;};
+struct window {
+	int x,y,w,h,pid,input,output,hidden,col,row,scroll,firstrow;
+	int khead,ktail;
+ int fx,fy,fw,fh,floating,zrank,kind;
+ struct rect slot;
+	int paintrow,paintfirst,painttotal;
+	char keys[KEYQ];
+	ushort length[HISTORY];
+	char *lines;
+};
+static struct window windows[WINDOWS];
+static int order[WINDOWS],count,focus=-1,mx,my,buttons,zoom=-1;
+static int menu,menux,menuy,dirty=1,running=1,failed;
+static int settings,wallpaper,gap=2,ratio=55;
+static int weights[3]={1000,1000,1000};
+static int layoutlocked,phase;
+static uint lasttick;
+static int drag=-1,dragmode,dragx,dragy,dragdx,dragdy;
+static int minw(void){return U(68);}
+static int minh(void){return TBAR+U(24);}
+static void canceldrag(void){drag=-1;dragdx=dragdy=0;}
+
+static const char *wallnames[]={"black","graphite","slate","navy","teal","forest","wine","sand"};
+static int wallcolor(void){return wallpaper?8+wallpaper:BLACK;}
+static int sx(void){return (W-SETTINGS_W)/2;}
+static int sy(void){return (H-SETTINGS_H)/2;}
+static uint changed,fullwindow;static int pointerdirty,banked;
+static int savedx,savedy,savedw,savedh,savedcursor;
+static uchar under[8*12];
+static int clipon,cl,ct,cr,cb;
+static int region,rl,rt,rr,rb;
+static void invalidate(int x,int y,int w,int h){
+ if(!region){rl=x;rt=y;rr=x+w;rb=y+h;region=1;}
+ else{if(x<rl)rl=x;if(y<rt)rt=y;if(x+w>rr)rr=x+w;if(y+h>rb)rb=y+h;}
+}
+static void invalidatewin(struct window*q){invalidate(q->x,q->y,q->w,q->h);}
+static void floatgeometry(struct window*q){if(q->x==q->fx&&q->y==q->fy&&q->w==q->fw&&q->h==q->fh)return;invalidatewin(q);q->x=q->fx;q->y=q->fy;q->w=q->fw;q->h=q->fh;invalidatewin(q);}
+
+static struct fbupdate update;
+static int clamp(int v,int lo,int hi){return v<lo?lo:v>hi?hi:v;}
+static char *line(struct window*q,int row){return q->lines+(row%HISTORY)*COLS;}
+static int tabwidth(void){return U(100)<W/6?U(100):W/6;}
+static void fill(int x,int y,int w,int h,int color){
+ int right=clamp(x+w,0,W),bottom=clamp(y+h,0,H);
+  int left=clamp(x,0,W);if(right<=left)return;
+ y=clamp(y,0,H);if(clipon){if(left<cl)left=cl;if(right>cr)right=cr;if(y<ct)y=ct;if(bottom>cb)bottom=cb;}if(y>=bottom||right<=left)return;
+ if(left==0&&right==W){
+  uchar *dst=pixels+y*W;uint n=(bottom-y)*W;
+  asm volatile("cld;rep stosb":"+D"(dst),"+c"(n):"a"(color):"memory");return;
+ }
+ for(;y<bottom;y++){
+  uchar *dst=pixels+y*W+left;uint n=right-left;
+  asm volatile("cld;rep stosb":"+D"(dst),"+c"(n):"a"(color):"memory");
+ }
+}
+static void outline(int x,int y,int w,int h,int color){
+ fill(x,y,w,1,color);fill(x,y+h-1,w,1,color);
+ fill(x,y,1,h,color);fill(x+w-1,y,1,h,color);
+}
+static void glyph(int x,int y,int c,int color){
+ if(c<32||c>126)return;
+ const uchar*g=_binary_build_font_start+(c-32)*16;
+ for(int j=0;j<7;j++){
+  uchar bits=g[1+2*j];if(!bits)continue;
+  for(int dy=0;dy<scale;dy++){
+   int py=y+j*scale+dy;if((uint)py>=(uint)H||(clipon&&(py<ct||py>=cb)))continue;
+   uchar*d=pixels+py*W;
+   for(int i=0;i<5;i++)if(bits&(64>>i)){
+    int px=x+i*scale;for(int dx=0;dx<scale;dx++)if((uint)(px+dx)<(uint)W&&(!clipon||(px+dx>=cl&&px+dx<cr)))d[px+dx]=color;
+   }
+  }
+ }
+}
+static void text(int x,int y,const char*s,int color){while(*s){glyph(x,y,*s++,color);x+=CW;}}
+static int cols(struct window*q){return clamp((q->w-U(8))/CW,1,COLS);}
+static int rows(struct window*q){return clamp((q->h-TBAR-U(4))/CH,1,H/CH);}
+static void title(char*s,int i){
+ const char*p=windows[i].kind==1?"orbit":windows[i].kind==2?"beacon":"msh ";
+ while(*p)*s++=*p++;if(!windows[i].kind)*s++='1'+i;*s=0;
+}
+static void control(int x,int y,int kind,int fg){
+ outline(x,y,U(10),U(9),fg);
+ if(kind==0){fill(x+U(2),y+U(6),U(6),scale,fg);return;}
+ if(kind==1){outline(x+U(2),y+U(2),U(6),U(5),fg);return;}
+ for(int j=0;j<5;j++){fill(x+U(2+j),y+U(2+j),scale,scale,fg);fill(x+U(6-j),y+U(2+j),scale,scale,fg);}
+}
+static int oldest(struct window*q){return q->firstrow;}
+static int chunks(struct window*q,int row){
+ int n=q->length[row%HISTORY],c=cols(q);
+ if(row==q->row&&q->col>=n)n=q->col+1;
+ return n?(n+c-1)/c:1;
+}
+static int visualrows(struct window*q){
+ int n=0;for(int r=oldest(q);r<=q->row;r++)n+=chunks(q,r);return n;
+}
+static int maxscroll(struct window*q){int n=visualrows(q)-rows(q);return n>0?n:0;}
+static void segment(int x,int y,int x2,int y2,int ink){
+ int dx=x2-x,dy=y2-y,sx=dx<0?-1:1,sy=dy<0?-1:1;
+ if(dx<0)dx=-dx;if(dy<0)dy=-dy;int err=dx-dy;
+ for(;;){fill(x,y,1,1,ink);if(x==x2&&y==y2)break;int e=2*err;
+  if(e>-dy){err-=dy;x+=sx;}if(e<dx){err+=dx;y+=sy;}}
+}
+static const short sintab[32]={0,50,98,142,181,213,237,251,256,251,237,213,181,142,98,50,0,-50,-98,-142,-181,-213,-237,-251,-256,-251,-237,-213,-181,-142,-98,-50};
+static struct rect toolrect(struct window*q){
+ int h=q->h-TBAR-2*U(4),w=q->w-2*U(4),d=w<h?w:h;
+ if(d>U(112))d=U(112);if(d<1)d=1;
+ return (struct rect){q->x+(q->w-d)/2,q->y+TBAR+(q->h-TBAR-d)/2,d,d};
+}
+static void toolpaint(struct window*q){
+ struct rect r=toolrect(q);int cx=r.x+r.w/2,cy=r.y+r.h/2,d=r.w/2-2;
+ fill(r.x,r.y,r.w,r.h,BLACK);if(d<3)return;
+ if(q->kind==1){
+  int px[8],py[8],co=sintab[(phase+8)&31],si=sintab[phase&31];
+  int ct=sintab[((phase/2)+8)&31],st=sintab[(phase/2)&31];
+  for(int i=0;i<8;i++){
+   int x=(i&1)?64:-64,y=(i&2)?64:-64,z=(i&4)?64:-64;
+   int a=(x*co+z*si)/256,b=(z*co-x*si)/256;
+   int v=(y*ct-b*st)/256,k=(b*ct+y*st)/256;
+   px[i]=cx+a*d/(230+k);py[i]=cy+v*d/(230+k);
+  }
+  for(int i=0;i<8;i++)for(int j=1;j<=4;j*=2)if(!(i&j))segment(px[i],py[i],px[i|j],py[i|j],TEXT);
+ }else{
+  int n=d-1,dx=(mx-cx),dy=(my-cy);int ax=dx<0?-dx:dx,ay=dy<0?-dy:dy;
+  int m=ax>ay?ax:ay;if(m<1)m=1;
+  int ex=cx+dx*n/m,ey=cy+dy*n/m;
+  outline(cx-d,cy-d,d*2+1,d*2+1,BORDER);
+  segment(cx-d,cy,cx+d,cy,BORDER);segment(cx,cy-d,cx,cy+d,BORDER);
+  segment(cx,cy,ex,ey,TEXT);outline(ex-1,ey-1,3,3,WHITE);
+ }
+}
+static void frame(int i){
+ struct window*q=windows+i;int x=q->x,y=q->y,w=q->w,h=q->h;
+ int active=i==focus,titlebg=active?TITLE_ACTIVE:TITLE_INACTIVE,fg=active?BLACK:TEXT;
+ int border=active?FOCUS_BORDER:BORDER;
+ fill(x,y,w,h,BLACK);outline(x,y,w,h,border);
+ fill(x+1,y+1,w-2,TBAR-1,titlebg);
+ char label[16];title(label,i);text(x+U(4),y+U(3),label,fg);
+ control(x+w-U(38),y+U(2),1,fg);control(x+w-U(26),y+U(2),0,fg);control(x+w-U(14),y+U(2),2,fg);
+ fill(x+1,y+TBAR,w-2,1,border);
+ if(q->kind){toolpaint(q);return;}
+ int c=cols(q),nr=rows(q),total=visualrows(q);
+ q->scroll=clamp(q->scroll,0,total>nr?total-nr:0);
+ int first=total-q->scroll-nr;if(first<0)first=0;
+ int end=total-q->scroll,k=0;
+ q->paintrow=q->row;q->paintfirst=first;q->painttotal=total;
+ for(int row=oldest(q);row<=q->row;row++){
+  int n=chunks(q,row),len=q->length[row%HISTORY];
+  if(k+n<=first){k+=n;continue;}
+  if(k>=end)break;
+  for(int part=0;part<n;part++,k++){
+   if(k<first||k>=end)continue;
+   int py=y+TBAR+U(3)+(k-first)*CH;
+   for(int col=0;col<c&&part*c+col<len;col++)
+    glyph(x+U(4)+col*CW,py,line(q,row)[part*c+col],TEXT);
+   if(active&&!q->scroll&&row==q->row&&q->col/c==part)
+    fill(x+U(4)+(q->col%c)*CW,py+U(8),U(5),scale,TEXT);
+  }
+ }
+}
+static int visible(int *ids){
+ int n=0;for(int z=0;z<count;z++){int i=order[z];if(windows[i].pid&&!windows[i].hidden&&!windows[i].floating)ids[n++]=i;}return n;
+}
+static void fitfloat(struct window*q){
+ q->fw=clamp(q->fw,minw(),W);q->fh=clamp(q->fh,minh(),H-BAR);
+ q->fx=clamp(q->fx,0,W-q->fw);q->fy=clamp(q->fy,0,H-BAR-q->fh);
+}
+/* Tile order is independent of floating stacking order. */
+static int paintorder(int *ids){
+ int n=visible(ids),base=n;
+ for(int z=0;z<count;z++){int i=order[z];struct window*q=windows+i;
+  if(!q->pid||q->hidden||!q->floating)continue;
+  int j=n;while(j>base&&windows[ids[j-1]].zrank>q->zrank){ids[j]=ids[j-1];j--;}
+  ids[j]=i;n++;
+ }return n;
+}
+/* Each window owns a reserved tile rectangle, even while floating. */
+static int overlap(struct rect a,struct rect b){return a.w>0&&b.w>0&&a.h>0&&b.h>0&&a.x<b.x+b.w&&b.x<a.x+a.w&&a.y<b.y+b.h&&b.y<a.y+a.h;}
+static int fits(struct rect a){return a.w>=minw()&&a.h>=minh()&&a.x>=GAP&&a.y>=GAP&&a.x+a.w<=W-GAP&&a.y+a.h<=H-BAR-GAP;}
+static int clear_slot(int i,struct rect a){
+ if(!fits(a))return 0;
+ for(int j=0;j<WINDOWS;j++)if(j!=i&&windows[j].pid&&overlap(a,windows[j].slot))return 0;
+ return 1;
+}
+static void tile(void){
+ if(zoom>=0&&(!windows[zoom].pid||windows[zoom].hidden))zoom=-1;
+ for(int j=0;j<count;j++){
+  struct window*q=windows+order[j];if(!q->pid||q->hidden)continue;
+  if(q->floating){fitfloat(q);q->x=q->fx;q->y=q->fy;q->w=q->fw;q->h=q->fh;}
+  else {q->x=q->slot.x;q->y=q->slot.y;q->w=q->slot.w;q->h=q->slot.h;}
+ }
+ if(zoom>=0){struct window*q=windows+zoom;q->x=GAP;q->y=GAP;q->w=W-2*GAP;q->h=H-BAR-2*GAP;}
+}
+static void resettiles(void){
+ int ids[WINDOWS],n=0;
+ for(int z=0;z<count;z++){int i=order[z];if(windows[i].pid&&(layoutlocked||!windows[i].hidden))ids[n++]=i;else windows[i].slot=(struct rect){0};}
+ int height=H-BAR-2*GAP,width=W-2*GAP;
+ if(!n){tile();return;}
+ if(n==1){windows[ids[0]].slot=(struct rect){GAP,GAP,width,height};tile();return;}
+ int master=clamp(width*ratio/100,minw(),width-GAP-minw()),stack=width-master-GAP;
+ windows[ids[0]].slot=(struct rect){GAP,GAP,master,height};
+ int usable=height-(n-2)*GAP,extra=usable-(n-1)*minh();if(extra<0)extra=0;
+ int sum=0;for(int j=0;j<n-1;j++)sum+=weights[j];
+ int acc=0,y=GAP;
+ for(int j=1;j<n;j++){
+  int a=extra*acc/sum;acc+=weights[j-1];int b=extra*acc/sum;
+  int h=minh()+b-a;windows[ids[j]].slot=(struct rect){GAP+master+GAP,y,stack,h};y+=h+GAP;
+ }
+ tile();
+}
+/* Prefer empty space when a customized layout is in use; otherwise split
+ * the largest reserved slot. Never silently reset a customized layout. */
+static void place(int i){
+ if(!layoutlocked){resettiles();return;}
+ int xs[2*WINDOWS+2]={GAP,W-GAP},ys[2*WINDOWS+2]={GAP,H-BAR-GAP},nx=2,ny=2;
+ for(int j=0;j<WINDOWS;j++)if(j!=i&&windows[j].pid&&windows[j].slot.w){
+  struct rect a=windows[j].slot;xs[nx++]=a.x;xs[nx++]=a.x+a.w+GAP;ys[ny++]=a.y;ys[ny++]=a.y+a.h+GAP;
+ }
+ struct rect best={0};
+ for(int a=0;a<nx;a++)for(int b=0;b<ny;b++)for(int c=0;c<nx;c++)for(int d=0;d<ny;d++){
+  struct rect r={xs[a],ys[b],xs[c]-xs[a],ys[d]-ys[b]};
+  if(xs[c]!=W-GAP)r.w-=GAP;if(ys[d]!=H-BAR-GAP)r.h-=GAP;
+  if(r.w>0&&r.h>0&&r.w*r.h>best.w*best.h&&clear_slot(i,r))best=r;
+ }
+ if(!best.w){
+  int jbest=-1,axis=0,area=0;
+  for(int j=0;j<WINDOWS;j++)if(j!=i&&windows[j].pid){struct rect r=windows[j].slot;
+   int a=r.w>=2*minw()+GAP,b=r.h>=2*minh()+GAP;
+   if((a||b)&&r.w*r.h>area){jbest=j;area=r.w*r.h;axis=a&&(!b||r.w>=r.h);}}
+  if(jbest>=0){struct rect*r=&windows[jbest].slot;best=*r;
+   if(axis){r->w=(r->w-GAP)/2;best.x=r->x+r->w+GAP;best.w-=r->w+GAP;}
+   else {r->h=(r->h-GAP)/2;best.y=r->y+r->h+GAP;best.h-=r->h+GAP;}
+  }
+ }
+ windows[i].slot=best;
+ if(!best.w){struct window*q=windows+i;q->floating=1;q->fx=GAP;q->fy=GAP;q->fw=W/2;q->fh=(H-BAR)/2;q->zrank=0;}
+ tile();
+}
+static void slotgeometry(int i,struct rect r){
+ struct window*q=windows+i;invalidatewin(q);q->slot=r;
+ q->x=r.x;q->y=r.y;q->w=r.w;q->h=r.h;invalidatewin(q);
+}
+static int move_tile(int i,int dx,int dy){
+ struct rect r=windows[i].slot;r.x+=dx;r.y+=dy;
+ r.x=clamp(r.x,GAP,W-GAP-r.w);r.y=clamp(r.y,GAP,H-BAR-GAP-r.h);
+ if(!clear_slot(i,r))return 0;
+ if(r.x==windows[i].slot.x&&r.y==windows[i].slot.y)return 0;
+ layoutlocked=1;slotgeometry(i,r);return 1;
+}
+/* Resize at the right/bottom shared edge; only directly adjacent tiles
+ * are resized, no unrelated tile is repositioned. Reject collisions. */
+static int resize_edge(int i,int delta,int vertical,int low){
+ if(!delta)return 0;
+ struct rect next[WINDOWS];for(int j=0;j<WINDOWS;j++)next[j]=windows[j].slot;
+ struct rect a=next[i];int mask=1<<i;
+ int edge=vertical?(low?a.y:a.y+a.h):(low?a.x:a.x+a.w);
+ if(vertical){next[i].h+=delta;if(low)next[i].y-=delta;}
+ else {next[i].w+=delta;if(low)next[i].x-=delta;}
+ for(int j=0;j<WINDOWS;j++)if(j!=i&&windows[j].pid&&next[j].w){struct rect b=next[j];
+  int near=vertical?(low?b.y+b.h:b.y):(low?b.x+b.w:b.x);
+  int cross=vertical?(a.x<b.x+b.w&&b.x<a.x+a.w):(a.y<b.y+b.h&&b.y<a.y+a.h);
+  if(near!=edge+(low?-GAP:GAP)||!cross)continue;
+  /* Reserved floating/hidden slots are never moved by resizing a neighbor. */
+  if(delta>0&&!windows[j].floating&&!windows[j].hidden){
+   if(vertical){if(!low)next[j].y+=delta;next[j].h-=delta;}
+   else{if(!low)next[j].x+=delta;next[j].w-=delta;}mask|=1<<j;
+  }
+ }
+ for(int j=0;j<WINDOWS;j++)if(windows[j].pid&&next[j].w){
+  if(!fits(next[j]))return 0;
+  for(int k=0;k<j;k++)if(windows[k].pid&&overlap(next[j],next[k]))return 0;
+ }
+ layoutlocked=1;for(int j=0;j<WINDOWS;j++)if(mask&(1<<j))slotgeometry(j,next[j]);
+ return 1;
+}
+static int resize_axis(int i,int delta,int vertical){
+ return resize_edge(i,delta,vertical,0)||(delta>0&&resize_edge(i,delta,vertical,1));
+}
+static void raisewin(int i){
+ int old=windows[i].zrank;
+ for(int j=0;j<WINDOWS;j++)if(j!=i&&windows[j].floating&&windows[j].zrank>old)windows[j].zrank--;
+ windows[i].zrank=WINDOWS;
+}
+static void togglefloat(void){
+ if(focus<0)return;
+ canceldrag();if(zoom>=0){zoom=-1;tile();}
+ layoutlocked=1;struct window*q=windows+focus;
+ if(!q->floating){
+  if(!q->fw){q->fw=q->w<W*2/3?q->w:W*2/3;q->fh=q->h<(H-BAR)*2/3?q->h:(H-BAR)*2/3;
+   q->fx=q->x+(q->w-q->fw)/2;q->fy=q->y+(q->h-q->fh)/2;}
+  q->floating=1;q->zrank=0;raisewin(focus);
+ }else {if(!q->slot.w){place(focus);if(!q->slot.w)return;}q->floating=0;q->zrank=0;}
+ tile();dirty=1;
+}
+static void resizewin(int direction,int dx,int dy){
+ (void)direction;if(focus<0||zoom>=0)return;
+ struct window*q=windows+focus;
+ if(q->floating){q->fw=clamp(q->fw+dx,minw(),W-q->fx);q->fh=clamp(q->fh+dy,minh(),H-BAR-q->fy);floatgeometry(q);return;}
+ /* Clamp each axis by backing down to the largest legal change. */
+ while(dx&&!resize_axis(focus,dx,0))dx/=2;
+ while(dy&&!resize_axis(focus,dy,1))dy/=2;
+}
+/* Pointer size is independent of the terminal glyph scale. */
+#define CURSOR_W 8
+#define CURSOR_H 12
+static void cursor(void){
+ static const char*shape[]={
+  "W",
+  "WK",
+  "WKK",
+  "WKKK",
+  "WKKKK",
+  "WKKKKK",
+  "WKKKKKK",
+  "WKKKWWWW",
+  "WKWKKW",
+  "WW WKKW",
+  "W  WKKW",
+  "    WW",0};
+ for(int j=0;shape[j];j++)for(int i=0;shape[j][i];i++){
+  if(mx+i<W&&my+j<H){if(shape[j][i]=='W')pixels[(my+j)*W+mx+i]=WHITE;
+  else if(shape[j][i]=='K')pixels[(my+j)*W+mx+i]=BLACK;}
+ }
+}
+static void damage(int x,int y,int w,int h){
+ if(w<=0||h<=0)return;
+ if(update.count==1&&update.rect[0].w==(uint)W&&update.rect[0].h==(uint)H)return;
+ if(update.count==FB_DAMAGE_MAX){update.count=1;update.rect[0]=(struct fbrect){0,0,W,H};return;}
+ update.rect[update.count++]=(struct fbrect){x,y,w,h};
+}
+/* A typed character normally changes one logical line, not the entire tile.
+ * Repaint just its visible wrapped rows if the viewport has not moved. */
+static int redrawline(int i){
+ struct window*q=windows+i;if(q->kind){struct rect r=toolrect(q);toolpaint(q);damage(r.x,r.y,r.w,r.h);return 1;}
+ int nr=rows(q),c=cols(q),total=visualrows(q);
+ int first=total-nr;if(first<0)first=0;
+ if(q->scroll||q->paintrow!=q->row||q->paintfirst!=first)return 0;
+ int chunks_now=chunks(q,q->row),start=total-chunks_now;
+ int lo=start>first?start:first,hi=total>q->painttotal?total:q->painttotal;
+ if(hi>first+nr)hi=first+nr;
+ if(hi<=lo)return 0;
+ int x=q->x+1,y=q->y+TBAR+U(3)+(lo-first)*CH,w=q->w-2;
+ int h=(hi-lo)*CH;
+ fill(x,y,w,h,BLACK);
+ int len=q->length[q->row%HISTORY];char *row=line(q,q->row);
+ for(int k=lo;k<total&&k<hi;k++){
+  int part=k-start,py=q->y+TBAR+U(3)+(k-first)*CH;
+  for(int col=0;col<c&&part*c+col<len;col++)glyph(q->x+U(4)+col*CW,py,row[part*c+col],TEXT);
+  if(i==focus&&q->col/c==part)fill(q->x+U(4)+(q->col%c)*CW,py+U(8),U(5),scale,TEXT);
+ }
+ q->painttotal=total;damage(x,y,w,h);return 1;
+}
+static void restorecursor(void){
+ if(!savedcursor)return;
+ for(int j=0;j<savedh;j++)for(int i=0;i<savedw;i++)pixels[(savedy+j)*W+savedx+i]=under[j*savedw+i];
+ damage(savedx,savedy,savedw,savedh);savedcursor=0;
+}
+static void savecursor(void){
+ savedx=mx;savedy=my;savedw=clamp(CURSOR_W,0,W-mx);savedh=clamp(CURSOR_H,0,H-my);
+ for(int j=0;j<savedh;j++)for(int i=0;i<savedw;i++)under[j*savedw+i]=pixels[(my+j)*W+mx+i];
+ savedcursor=1;cursor();damage(savedx,savedy,savedw,savedh);
+}
+static void panel(void){
+ int x=sx(),y=sy();
+ fill(x,y,SETTINGS_W,SETTINGS_H,BLACK);outline(x,y,SETTINGS_W,SETTINGS_H,FOCUS_BORDER);
+ fill(x+1,y+1,SETTINGS_W-2,TBAR-1,TITLE_ACTIVE);text(x+U(4),y+U(3),"wm settings",BLACK);
+ control(x+SETTINGS_W-U(14),y+U(2),2,BLACK);
+ text(x+U(6),y+U(17),"wallpaper (1-8)",TEXT);
+ for(int i=0;i<8;i++){
+  int px=x+U(6+(i%4)*53),py=y+U(29+(i/4)*32);
+  fill(px,py,U(48),U(17),i?8+i:BLACK);
+  outline(px,py,U(48),U(17),wallpaper==i?WHITE:BORDER);
+  text(px,py+U(20),wallnames[i],TEXT);
+ }
+ char g[]={ 'g','a','p',':',' ', '0'+gap/10,'0'+gap%10,0};
+ char r[]={ 'm','a','s','t','e','r',':',' ','0'+ratio/10,'0'+ratio%10,'%',0};
+ outline(x+U(6),y+U(97),U(99),U(14),BORDER);text(x+U(10),y+U(100),g,TEXT);
+ outline(x+U(112),y+U(97),U(104),U(14),BORDER);text(x+U(116),y+U(100),r,TEXT);
+ text(x+U(6),y+U(117),"G: gap  R: master ratio",TEXT);
+ text(x+U(6),y+U(130),"Enter/Esc: close",TEXT);
+}
+static void overlay(void){
+ if(menu){fill(menux,menuy,MENU_W,MENU_H,BLACK);outline(menux,menuy,MENU_W,MENU_H,BORDER);
+  text(menux+U(5),menuy+U(4),"new msh",TEXT);fill(menux+1,menuy+U(15),MENU_W-2,1,BORDER);
+  text(menux+U(5),menuy+U(20),"console",TEXT);fill(menux+1,menuy+U(31),MENU_W-2,1,BORDER);
+  text(menux+U(5),menuy+U(36),"settings",TEXT);fill(menux+1,menuy+U(47),MENU_W-2,1,BORDER);
+  text(menux+U(5),menuy+U(52),"orbit",TEXT);fill(menux+1,menuy+U(63),MENU_W-2,1,BORDER);
+  text(menux+U(5),menuy+U(68),"beacon",TEXT);}
+ if(settings)panel();
+}
+static void draw(int fb){
+ update.count=0;update.pixels=(uint)pixels;
+ if(dirty){
+  savedcursor=0;
+ fill(0,0,W,H-BAR,wallcolor());fill(0,H-BAR,W,BAR,BLACK);
+ tile();
+ int ids[WINDOWS],n=paintorder(ids);for(int z=0;z<n;z++){int i=ids[z];if(zoom<0||zoom==i)frame(i);}
+ for(int i=0;i<WINDOWS;i++)if(windows[i].pid&&windows[i].hidden){
+  char label[16];title(label,i);int x=U(4)+tabwidth()*i,w=tabwidth()-U(4);
+  fill(x,H-BAR+1,w,BAR-2,BLACK);
+  outline(x,H-BAR,w,BAR,BORDER);text(x+U(6),H-BAR+U(4),label,TEXT);
+ }
+ overlay();
+ if(notice){int x=4*tabwidth()+U(8);
+  fill(x,H-BAR,W-x,BAR,BLACK);text(x+U(2),H-BAR+U(4),notice,TEXT);}
+  savecursor();update.count=1;update.rect[0]=(struct fbrect){0,0,W,H};
+ }else{
+  restorecursor();
+  if(region){
+   fullwindow|=changed;
+   cl=clamp(rl,0,W);ct=clamp(rt,0,H-BAR);cr=clamp(rr,0,W);cb=clamp(rb,0,H-BAR);
+   clipon=1;fill(cl,ct,cr-cl,cb-ct,wallcolor());
+   int ids[WINDOWS],n=paintorder(ids);
+   for(int z=0;z<n;z++){int i=ids[z];struct window*q=windows+i;
+    if((zoom<0||zoom==i)&&q->x<cr&&q->x+q->w>cl&&q->y<cb&&q->y+q->h>ct)frame(i);
+   }
+   overlay();clipon=0;damage(cl,ct,cr-cl,cb-ct);
+  }
+  uint firstdamage=update.count;int ids[WINDOWS],n=paintorder(ids);
+  for(int z=0;z<n;z++){
+   int i=ids[z];struct window*q=windows+i;
+   if(!q->pid||q->hidden||(zoom>=0&&zoom!=i))continue;
+   /* Earlier damage may include the restored cursor or a clipped scene
+    * already in correct z-order. Repainting an intersecting upper float is
+    * conservative; skip unrelated floats rather than redrawing all of them. */
+   int above=0;if(q->floating)for(uint j=firstdamage<update.count?firstdamage:(update.count==1&&update.rect[0].w==(uint)W&&update.rect[0].h==(uint)H?0:update.count);j<update.count;j++){
+    struct fbrect r=update.rect[j];struct rect a={(int)r.x,(int)r.y,(int)r.w,(int)r.h};
+    if(overlap(a,(struct rect){q->x,q->y,q->w,q->h})){above=1;break;}
+   }
+   if(!(changed&(1u<<i))&&!above)continue;
+   if(above||(fullwindow&(1u<<i))||!redrawline(i)){frame(i);damage(q->x,q->y,q->w,q->h);}
+  }
+  if(changed&&(menu||settings)){overlay();if(menu)damage(menux,menuy,MENU_W,MENU_H);if(settings)damage(sx(),sy(),SETTINGS_W,SETTINGS_H);}
+  savecursor();
+ }
+ if(update.count&&write(fb,&update,sizeof(update))!=sizeof(update)){running=0;failed=1;notice="wm: frame write failed";}
+ dirty=0;changed=0;fullwindow=0;pointerdirty=0;region=0;
+}
+static void selectwin(int i){
+ if(i<0||i>=WINDOWS||!windows[i].pid)return;
+ if(focus==i&&!windows[i].hidden&&(zoom<0||zoom==i))return;
+ int old=focus,relayout=windows[i].hidden||zoom>=0;
+ focus=i;windows[i].hidden=0;if(zoom>=0)zoom=i;
+ if(windows[i].floating){raisewin(i);if(relayout){tile();dirty=1;}else{invalidatewin(windows+i);if(old>=0)invalidatewin(windows+old);}}
+ else if(relayout){if(!layoutlocked)resettiles();else if(!windows[i].slot.w)place(i);else tile();dirty=1;}
+ else{changed|=1u<<i;fullwindow|=1u<<i;if(old>=0){changed|=1u<<old;fullwindow|=1u<<old;}}
+}
+static void nextfocus(void){
+ focus=-1;
+ int ids[WINDOWS],n=paintorder(ids);if(n)focus=windows[ids[n-1]].floating?ids[n-1]:ids[0];
+}
+static void cycle(int delta){
+ int start=focus<0?(delta>0?WINDOWS-1:0):focus;
+ for(int n=1;n<=WINDOWS;n++){int i=(start+delta*n+WINDOWS)%WINDOWS;
+  if(windows[i].pid&&!windows[i].hidden){selectwin(i);return;}}
+}
+static void minimize(int i){if(drag==i)canceldrag();windows[i].hidden=1;if(zoom==i)zoom=-1;nextfocus();if(!layoutlocked)resettiles();else tile();dirty=1;}
+static void retire(int i,int terminate){
+ if(drag==i)canceldrag();
+ struct window*q=windows+i;int z=0;while(z<count&&order[z]!=i)z++;if(z==count)return;
+ if(q->pid>0){int rc=0;if(terminate)S(KILL,q->pid,0,0);if(wait(q->pid,&rc)>0&&(rc==126||rc==127))notice="msh: shell startup failed";q->pid=0;}
+ if(!q->kind){close(q->input);close(q->output);}q->pid=0;q->slot=(struct rect){0};q->input=q->output=-1;q->khead=q->ktail=0;
+ if(zoom==i)zoom=-1;
+ for(;z+1<count;z++)order[z]=order[z+1];count--;if(!count)layoutlocked=0;if(focus==i)nextfocus();if(!layoutlocked)resettiles();else tile();dirty=1;
+}
+static int allocframe(void){
+ if(pixels)return 0;
+ void *p=sbrk(FRAME_BYTES);if(p==(void*)-1)return -1;pixels=p;return 0;
+}
+static int failterm(const char*s){notice=s;dirty=1;return -1;}
+static int newterm(void){
+ if(count==WINDOWS)return failterm("msh: window limit");
+ int i=0;while(i<WINDOWS&&windows[i].pid)i++;if(i==WINDOWS)return failterm("msh: window limit");
+ /* fork eagerly copies user pages. Release the transient frame first. */
+ if(pixels){if(sbrk(-FRAME_BYTES)==(void*)-1)return failterm("msh: frame release failed");pixels=0;}
+ int a[2],b[2],p=-1;
+ if(S(PIPE,a,0,0)<0)goto done;
+ if(S(PIPE,b,0,0)<0){close(a[0]);close(a[1]);goto done;}
+ p=fork();
+ if(!p){
+  if(dup(a[0],0)<0||dup(b[1],1)<0||dup(b[1],2)<0)exit(126);
+  for(int j=3;j<24;j++)close(j);
+  char*args[]={"sh","-i",0};exec("/bin/sh",args,env);put(2,"msh: exec failed\n");exit(127);
+ }
+ close(a[0]);close(b[1]);
+ if(p<0){close(a[1]);close(b[0]);goto done;}
+ struct window*q=windows+i;*q=(struct window){.pid=p,.input=a[1],.output=b[0],.lines=history+i*HISTORY*COLS};
+ for(int j=0;j<HISTORY*COLS;j++)q->lines[j]=0;
+ order[count++]=i;zoom=-1;place(i);dirty=1;selectwin(i);
+ done:
+ if(allocframe()<0){running=0;failed=1;notice="wm: frame allocation failed";return -1;}
+ if(p<0)return failterm("msh: pipe or fork failed");
+ notice=0;return 0;
+}
+static int newtool(int kind){
+ if(count==WINDOWS)return failterm("wm: window limit");
+ int i=0;while(i<WINDOWS&&windows[i].pid)i++;if(i==WINDOWS)return failterm("wm: window limit");
+ windows[i]=(struct window){.pid=-1,.kind=kind,.input=-1,.output=-1,.lines=history+i*HISTORY*COLS};
+ order[count++]=i;zoom=-1;place(i);dirty=1;selectwin(i);notice=0;return 0;
+}
+static void newline(struct window*q){
+ if(q->row>=0x40000000){int shift=q->row-(HISTORY+q->row%HISTORY);q->row-=shift;q->firstrow-=shift;}
+ q->row++;q->col=0;
+ if(q->row-q->firstrow>=HISTORY)q->firstrow=q->row-HISTORY+1;q->length[q->row%HISTORY]=0;
+ if(q->scroll)q->scroll=clamp(q->scroll+1,0,maxscroll(q));
+ for(int j=0;j<COLS;j++)line(q,q->row)[j]=0;
+}
+static void output(struct window*q,uchar c){
+ if(c=='\n'){newline(q);return;}if(c=='\r'){q->col=0;return;}
+ if(c==8){if(q->col)q->col--;else if(q->row>oldest(q)){q->row--;q->col=q->length[q->row%HISTORY];}return;}
+ if(c=='\t'){int n=8-q->col%8;while(n--)output(q,' ');return;}
+ if(c==12){for(int i=0;i<HISTORY;i++){q->length[i]=0;for(int j=0;j<COLS;j++)line(q,i)[j]=0;}q->row=q->col=q->firstrow=0;q->scroll=0;return;}
+ if(c<32)return;if(q->col>=COLS)newline(q);line(q,q->row)[q->col++]=c;
+ if(q->col>q->length[q->row%HISTORY])q->length[q->row%HISTORY]=q->col;
+}
+static void enqueue(struct window*q,uchar c){
+ int next=(q->ktail+1)%KEYQ;if(next==q->khead){notice="msh: input queue full";dirty=1;return;}q->keys[q->ktail]=c;q->ktail=next;
+}
+static void flush(struct window*q){
+ while(q->khead!=q->ktail&&S(READY,q->input,WR,0)>0){
+  int n=q->ktail>q->khead?q->ktail-q->khead:KEYQ-q->khead;
+  int sent=write(q->input,q->keys+q->khead,n);
+  if(sent<=0){q->khead=q->ktail;break;}q->khead=(q->khead+sent)%KEYQ;
+ }
+}
+static void togglemax(int i){canceldrag();zoom=zoom==i?-1:i;tile();dirty=1;}
+static void showsettings(int on){canceldrag();settings=on;menu=0;dirty=1;}
+static void setgap(void){gap=gap==2?6:gap==6?10:2;resettiles();dirty=1;}
+static void setratio(void){ratio=ratio==55?65:ratio==65?50:55;resettiles();dirty=1;}
+static int settingkey(int k){
+ if(!settings)return 0;
+ if(k==27||k=='\n'||k==KEY_WM_SETTINGS){showsettings(0);return 1;}
+ if(k>='1'&&k<='8'){wallpaper=k-'1';dirty=1;}
+ if(k=='g'||k=='G')setgap();
+ if(k=='r'||k=='R')setratio();
+ return 1;
+}
+static void settingsclick(void){
+  int x=mx-sx(),y=my-sy();
+  if(x>=SETTINGS_W-U(14)&&x<SETTINGS_W-U(4)&&y>=U(2)&&y<U(11)){showsettings(0);return;}
+  for(int i=0;i<8;i++){
+   int px=U(6+(i%4)*53),py=U(29+(i/4)*32);
+   if(x>=px&&x<px+U(48)&&y>=py&&y<py+U(28)){wallpaper=i;dirty=1;return;}
+  }
+  if(y>=U(97)&&y<U(111)){if(x>=U(6)&&x<U(105))setgap();else if(x>=U(112)&&x<U(216))setratio();}
+}
+static void click(void){
+ if(settings){settingsclick();return;}
+ if(menu){
+  int inside=mx>=menux&&mx<menux+MENU_W&&my>=menuy&&my<menuy+MENU_H;
+  menu=0;dirty=1;
+  if(inside){if(my<menuy+U(15))newterm();else if(my<menuy+U(31))running=0;else if(my<menuy+U(47))showsettings(1);else if(my<menuy+U(63))newtool(1);else newtool(2);return;}
+ }
+ for(int i=0;i<WINDOWS;i++)if(windows[i].pid&&windows[i].hidden&&my>=H-BAR&&my<H&&mx>=U(4)+i*tabwidth()&&mx<U(4)+i*tabwidth()+tabwidth()-U(4)){selectwin(i);return;}
+ int ids[WINDOWS],n=paintorder(ids);for(int z=n-1;z>=0;z--){int i=ids[z];
+  struct window*q=windows+i;int x=mx-q->x,y=my-q->y;
+  if(!q->pid||q->hidden||(zoom>=0&&zoom!=i)||x<0||y<0||x>=q->w||y>=q->h)continue;
+  selectwin(i);
+  if(y>=U(2)&&y<U(11)){
+   if(x>=q->w-U(14)&&x<q->w-U(4)){retire(i,1);return;}
+   if(x>=q->w-U(26)&&x<q->w-U(16)){minimize(i);return;}
+   if(x>=q->w-U(38)&&x<q->w-U(28)){togglemax(i);return;}
+  }
+  return;
+ }
+}
+static int hitwindow(void){
+ int ids[WINDOWS],n=paintorder(ids);for(int z=n-1;z>=0;z--){int i=ids[z];struct window*q=windows+i;
+  if(q->pid&&!q->hidden&&(zoom<0||zoom==i)&&mx>=q->x&&mx<q->x+q->w&&my>=q->y&&my<q->y+q->h)return i;}
+ return -1;
+}
+static void swaptiles(int a,int b){
+ if(a<0||b<0||a==b||windows[a].floating||windows[b].floating)return;
+ int ai=-1,bi=-1;for(int j=0;j<count;j++){if(order[j]==a)ai=j;if(order[j]==b)bi=j;}
+ if(ai>=0&&bi>=0&&ai!=bi){struct rect r=windows[a].slot;order[ai]=b;order[bi]=a;slotgeometry(a,windows[b].slot);slotgeometry(b,r);}
+}
+static void mouse(struct mouse_event e){
+ int ox=mx,oy=my;mx=clamp(mx+e.dx,0,W-1);my=clamp(my+e.dy,0,H-1);
+ int now=e.buttons&7,pressed=now&~buttons;
+ if(drag>=0){
+  struct window*q=windows+drag;int held=dragmode==1?1:2;
+  if(q->floating){
+   int dx=mx-dragx,dy=my-dragy;
+   if(dx||dy){if(dragmode==1){q->fx+=dx;q->fy+=dy;fitfloat(q);floatgeometry(q);}
+    else resizewin(0,dx,dy);}
+   dragx=mx;dragy=my;
+  }else{
+   int dx=mx-dragx,dy=my-dragy;dragx=mx;dragy=my;
+   if(dragmode==1){
+    if(dx||dy){if(!move_tile(drag,dx,dy)){move_tile(drag,dx,0);move_tile(drag,0,dy);}}
+   }else if(dx||dy)resizewin(0,dx,dy);
+  }
+  if(!(now&held)){if(dragmode==1&&!q->floating)swaptiles(drag,hitwindow());canceldrag();}
+ }else if((e.buttons&MOUSE_SUPER)&&pressed&&!settings&&!menu&&zoom<0){
+  int i=hitwindow();if(i>=0&&(pressed&3)){selectwin(i);drag=i;dragmode=pressed&1?1:2;dragx=mx;dragy=my;dragdx=dragdy=0;}
+ }else{
+  if(pressed&2){if(settings)showsettings(0);else{dirty=1;menu=!menu;menux=clamp(mx,0,W-MENU_W);menuy=clamp(my,0,H-MENU_H);}}
+  if(pressed&1)click();
+ }
+ buttons=now;if(mx!=ox||my!=oy){pointerdirty=1;
+  for(int i=0;i<WINDOWS;i++)if(windows[i].pid&&windows[i].kind==2&&!windows[i].hidden&&(zoom<0||zoom==i))changed|=1u<<i;
+ }
+}
+/* Swap with the closest visible tile in the requested direction.
+  * Prefer overlapping perpendicular spans, then nearest center. */
+static void movewin(int direction){
+ if(focus<0||zoom>=0)return;
+ struct window*a=windows+focus;int best=-1,bestscore=0;
+ if(a->floating){int d=U(12);a->fx+=direction==KEY_WM_LEFT?-d:direction==KEY_WM_RIGHT?d:0;
+  a->fy+=direction==KEY_WM_UP?-d:direction==KEY_WM_DOWN?d:0;fitfloat(a);floatgeometry(a);return;}
+ int d=U(12),mxstep=direction==KEY_WM_LEFT?-d:direction==KEY_WM_RIGHT?d:0,mystep=direction==KEY_WM_UP?-d:direction==KEY_WM_DOWN?d:0;
+ if(move_tile(focus,mxstep,mystep))return;
+ int ax=2*a->x+a->w,ay=2*a->y+a->h;
+ for(int i=0;i<WINDOWS;i++)if(i!=focus&&windows[i].pid&&!windows[i].hidden&&!windows[i].floating){
+  struct window*b=windows+i;int dx=2*b->x+b->w-ax,dy=2*b->y+b->h-ay;
+  int main=direction==KEY_WM_LEFT?-dx:direction==KEY_WM_RIGHT?dx:direction==KEY_WM_UP?-dy:dy;
+  if(main<=0)continue;
+  int horizontal=direction==KEY_WM_LEFT||direction==KEY_WM_RIGHT;
+  /* Require a distinct tile on that axis, not just a shifted center. */
+  if(horizontal){if(direction==KEY_WM_LEFT?b->x+b->w>a->x:b->x<a->x+a->w)continue;}
+  else {if(direction==KEY_WM_UP?b->y+b->h>a->y:b->y<a->y+a->h)continue;}
+  int side=horizontal?dy:dx;if(side<0)side=-side;
+  int score=main+2*side;
+  if(best<0||score<bestscore){best=i;bestscore=score;}
+ }
+ if(best<0)return;
+ swaptiles(focus,best);
+}
+static int shortcut(uchar k){
+ if(k>=KEY_WM_NEW&&k<=KEY_WM_FLOAT)canceldrag();
+ if(k==KEY_WM_FLOAT){togglefloat();return 1;}
+ if(k>=KEY_WM_RESIZE_UP&&k<=KEY_WM_RESIZE_RIGHT){
+  int d=KEY_WM_UP+k-KEY_WM_RESIZE_UP,step=U(12);
+  resizewin(d,d==KEY_WM_LEFT?-step:d==KEY_WM_RIGHT?step:0,d==KEY_WM_UP?-step:d==KEY_WM_DOWN?step:0);return 1;
+ }
+ if(k==KEY_WM_SETTINGS){showsettings(!settings);return 1;}
+ if(k>=KEY_WM_UP&&k<=KEY_WM_RIGHT){if(menu){menu=0;dirty=1;}movewin(k);return 1;}
+ if(k==KEY_WM_NEW){menu=0;newterm();return 1;}
+ if(k==KEY_WM_NEXT){if(menu){menu=0;dirty=1;}cycle(1);return 1;}
+ if(k==KEY_WM_PREV){if(menu){menu=0;dirty=1;}cycle(-1);return 1;}
+ if(k==KEY_WM_CLOSE||k==KEY_WM_MIN||k==KEY_WM_MAX){
+  menu=0;dirty=1;
+  if(focus>=0){if(k==KEY_WM_CLOSE)retire(focus,1);else if(k==KEY_WM_MIN)minimize(focus);else togglemax(focus);}
+  return 1;
+ }
+ return 0;
+}
+static int startup;
+static void usage(int fd){
+ put(fd,"usage: wm [-r 640x480|1024x768|1280x720|1920x1080] [-s auto|1|2|3] [-b] [-a msh|orbit|beacon] [-w black|graphite|slate|navy|teal|forest|wine|sand]\n");
+}
+static int options(int ac,char**av){
+ int mode=0,sc=0,wp=0,app=0;
+ for(int i=1;i<ac;i++){
+  if(eq(av[i],"-r")&&!mode&&i+1<ac){
+   const char *r=av[++i];mode=1;
+   if(eq(r,"640x480")){W=640;H=480;}
+   else if(eq(r,"1024x768")){W=1024;H=768;}
+   else if(eq(r,"1280x720")){W=1280;H=720;}
+   else if(eq(r,"1920x1080")){W=1920;H=1080;}
+   else return -1;
+  }else if(eq(av[i],"-w")&&!wp&&i+1<ac){
+   wp=1;const char*r=av[++i];int j=0;while(j<8&&!eq(r,wallnames[j]))j++;if(j==8)return -1;wallpaper=j;
+  }else if(eq(av[i],"-a")&&!app&&i+1<ac){app=1;const char*r=av[++i];
+   if(eq(r,"msh"))startup=0;else if(eq(r,"orbit"))startup=1;else if(eq(r,"beacon"))startup=2;else return -1;
+  }else if(eq(av[i],"-b")&&!banked){banked=1;
+  }else if(eq(av[i],"-s")&&!sc&&i+1<ac){
+   const char *r=av[++i];sc=1;
+   if(eq(r,"auto"))scale=0;
+   else if(eq(r,"1"))scale=1;
+   else if(eq(r,"2"))scale=2;
+   else if(eq(r,"3"))scale=3;
+   else return -1;
+  }else return -1;
+ }
+ if(!sc||!scale)scale=W>=1280?2:1;
+ /* Keep room for two columns, title controls, and the minimized strip. */
+ if(W/scale<320||H/scale<200)return -1;
+ COLS=W/CW;mx=W/2;my=H/2;return 0;
+}
+static uint clockticks(void){
+ char b[64];int f=open("/kern/uptime",RD);if(f<0)return lasttick;
+ int n=read(f,b,sizeof(b)-1);close(f);if(n<=0)return lasttick;b[n]=0;
+ const char*p=b;while(*p&&*p!=' ')p++;while(*p==' ')p++;
+ uint t=0;while(*p>='0'&&*p<='9')t=t*10+(*p++-'0');return t;
+}
+static void animate(void){
+ uint mask=0;for(int i=0;i<WINDOWS;i++)if(windows[i].pid&&windows[i].kind==1&&!windows[i].hidden&&(zoom<0||zoom==i))mask|=1u<<i;
+ if(!mask)return;uint t=clockticks();if((uint)(t-lasttick)<5)return;
+ phase=(t/5)&63;lasttick=t;changed|=mask;
+}
+int main(int ac,char**av){
+ if(ac==2&&eq(av[1],"-h")){usage(1);return 0;}
+ if(options(ac,av)<0){usage(2);return 2;}
+ history=sbrk(WINDOWS*HISTORY*COLS);
+ if(history==(void*)-1){put(2,"wm: insufficient memory for history\n");return 1;}
+ /* Check the frame allocation before switching away from the console. */
+ if(allocframe()<0){put(2,"wm: insufficient memory for selected resolution\n");return 1;}
+ int kb=open("/dev/kbd",RD),ms=open("/dev/mouse",RD),fb=open("/dev/fb",WR);
+ if(kb<0||ms<0||fb<0){if(fb>=0)close(fb);put(2,"wm: display or input unavailable\n");return 1;}
+ struct fbconfig mode={(uint)W,(uint)H,banked?FB_BANKED:0};
+ if(write(fb,&mode,sizeof(mode))!=sizeof(mode)){
+  close(fb);put(2,"wm: display rejected selected resolution\n");return 1;
+ }
+ if((startup?newtool(startup):newterm())<0){
+  while(count)retire(order[count-1],1);
+  if(fb>=0)close(fb);
+  put(2,"wm: insufficient memory or terminal unavailable\n");return 1;
+ }
+ while(running){
+  for(int batch=0;batch<4&&S(READY,ms,RD,0)>0;batch++){
+   struct mouse_event events[32];int n=read(ms,events,sizeof(events));
+   if(n<=0)break;
+   for(int j=0;j<n/(int)sizeof(events[0]);j++)mouse(events[j]);
+  }
+  char keys[64];int nk=S(READY,kb,RD,0)>0?read(kb,keys,sizeof(keys)):0;
+  for(int batch=0;batch<nk;batch++){uchar k=(uchar)keys[batch];
+   if(settingkey(k))continue;
+   if(k==27){running=0;break;}
+   if(shortcut(k))continue;
+   if(focus>=0){struct window*q=windows+focus;if(q->kind)continue;
+    if(k==KEY_PGUP){q->scroll+=rows(q)>1?rows(q)-1:1;if(q->scroll>maxscroll(q))q->scroll=maxscroll(q);changed|=1u<<focus;fullwindow|=1u<<focus;continue;}
+    if(k==KEY_PGDN){q->scroll-=rows(q)>1?rows(q)-1:1;if(q->scroll<0)q->scroll=0;changed|=1u<<focus;fullwindow|=1u<<focus;continue;}
+    if(q->scroll){q->scroll=0;changed|=1u<<focus;fullwindow|=1u<<focus;}enqueue(q,k);
+   }
+  }
+  for(int i=0;i<WINDOWS;i++)if(windows[i].pid>0)flush(windows+i);
+  for(int i=0;i<WINDOWS;i++){struct window*q=windows+i;if(q->pid<=0)continue;
+   if(S(READY,q->output,RD,0)>0){char buf[512];int n=read(q->output,buf,sizeof(buf));if(n<=0)retire(i,1);else{for(int j=0;j<n;j++){
+     int row=q->row;output(q,buf[j]);if(row!=q->row||buf[j]==12)fullwindow|=1u<<i;
+    }
+    if(!q->hidden&&(zoom<0||zoom==i))changed|=1u<<i;}}}
+  if(running)animate();
+  if(running&&(dirty||changed||pointerdirty||region))draw(fb);
+  if(running)S(SLEEP,1,1,0);
+ }
+ while(count)retire(order[count-1],1);
+ close(fb);if(failed){put(2,"wm: framebuffer failed\n");return 1;}return 0;
+}

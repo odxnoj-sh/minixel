@@ -3,6 +3,8 @@
 static uchar avail[FRAMES / 8], busy[FRAMES / 8];
 static uint pd[1024] __attribute__((aligned(4096))), pt[16][1024] __attribute__((aligned(4096)));
 uint memtotal, usable, used, limit;
+static uint vgapt[1024] __attribute__((aligned(4096)));
+static uint freehint;
 extern char bend[], readonly_end[];
 static int bit(uchar *b, uint i)
 {
@@ -25,9 +27,11 @@ void memory(void)
 {
 	struct region *r = (void *)0x5000;
 	int n = *(volatile ushort *)0x4ffc;
+	if (n < 1 || n > 64)
+		panic("bad E820 entry count");
 	for (int pass = 0; pass < 2; pass++)
 		for (int i = 0; i < n; i++) {
-			if ((r[i].type != 1) != pass || r[i].base >= FRAMES * PAGE)
+			if (!r[i].size || (r[i].type != 1) != pass || r[i].base >= FRAMES * PAGE)
 				continue;
 			unsigned long long end = r[i].base + r[i].size;
 			if (end < r[i].base)
@@ -63,12 +67,21 @@ void memory(void)
 	asm volatile ("mov %0,%%cr0"::"r" (cr):"memory");
 }
 
+int mapvga(uint physical)
+{
+ if((physical&4095u)||physical<0x04000000u||physical>0xffc00000u)return -1;
+ for(uint i=0;i<1024;i++)vgapt[i]=(physical+i*PAGE)|0x1bu;
+ pd[VGA_LFB>>22]=(uint)vgapt|3;
+ activate(0); /* Called at boot, before any user address space exists. */
+ return 0;
+}
 uint *page(void)
 {
-	for (uint i = 0; i < limit; i++)
+	for (uint i = freehint; i < limit; i++)
 		if (bit(avail, i) && !bit(busy, i)) {
 			set(busy, i, 1);
 			used++;
+			freehint=i+1;
 			return memset((void *)(i * PAGE), 0, PAGE);
 		}
 	return 0;
@@ -81,6 +94,7 @@ void release(void *p)
 		panic("bad frame release");
 	set(busy, i, 0);
 	used--;
+	if(i<freehint)freehint=i;
 }
 
 void activate(struct proc *p)
@@ -119,7 +133,7 @@ void drop(struct proc *p)
 int map(struct proc *p, uint addr, int wr)
 {
 	uint i = (addr - BASE) >> 12;
-	if (i >= 1024 || p->pt[i])
+	if (!p || !p->pt || (addr & (PAGE - 1)) || i >= 1024 || p->pt[i])
 		return -1;
 	uint *v = page();
 	if (!v)
@@ -132,11 +146,11 @@ int valid(uint a, uint n, int wr)
 {
 	if (!n)
 		return 1;
-	if (a < BASE || a >= TOP || n > TOP - a)
+	if (!cur || !cur->pt || a < BASE || a >= TOP || n > TOP - a)
 		return 0;
 	for (uint i = (a - BASE) >> 12; i <= ((a + n - 1 - BASE) >> 12); i++) {
 		uint v = cur->pt[i];
-		if (!(v & 1) || (wr && !(v & 2)))
+		if ((v & 5) != 5 || (wr && !(v & 2)))
 			return 0;
 	}
 	return 1;
@@ -153,12 +167,51 @@ int ustr(uint a, char *d, int cap)
 	}
 	return -1;
 }
-int grow(int delta){
- uint old=cur->brkend,top=TOP-17*PAGE;
- if(delta<0?0u-(uint)delta>old-cur->brkbase:(uint)delta>top-old)return -1;
- uint end=old+delta,lo=(old+4095)&~4095u,hi=(end+4095)&~4095u;
- uint va=lo;for(;va<hi;va+=PAGE)if(map(cur,va,1)<0)break;
- int failed=va<hi;if(failed){hi=lo;lo=va;}
- for(va=hi;va<lo;va+=PAGE){uint*pte=&cur->pt[(va-BASE)/PAGE];uint v=*pte;*pte=0;asm volatile("invlpg (%0)"::"r"(va):"memory");release((void*)(v&~4095u));}
- if(failed)return -1;cur->brkend=end;return old;
+static void invalidate(uint va)
+{
+	asm volatile ("invlpg (%0)"::"r"(va):"memory");
+}
+
+static void unmap(struct proc *p, uint va)
+{
+	uint *pte = &p->pt[(va - BASE) / PAGE];
+	uint old = *pte;
+	if (!(old & 1))
+		panic("unmap missing page");
+	*pte = 0;
+	invalidate(va);
+	release((void *)(old & ~(PAGE - 1)));
+}
+
+int grow(int delta)
+{
+	uint old = cur->brkend, top = TOP - 17 * PAGE;
+	if (old < cur->brkbase || old > top)
+		panic("invalid process break");
+	if (delta < 0 ? 0u - (uint)delta > old - cur->brkbase : (uint)delta > top - old)
+		return -1;
+	uint end = old + (uint)delta;
+	uint lo = (old + PAGE - 1) & ~(PAGE - 1);
+	uint hi = (end + PAGE - 1) & ~(PAGE - 1);
+	if (end > old) {
+		uint va = lo;
+		for (; va < hi; va += PAGE) {
+			if (map(cur, va, 1) < 0) {
+				while (va > lo) {
+					va -= PAGE;
+					unmap(cur, va);
+				}
+				return -1;
+			}
+			invalidate(va);
+		}
+		/* A regrown partial page must not expose stale heap contents. */
+		if (old < lo)
+			memset((void *)old, 0, (end < lo ? end : lo) - old);
+	} else if (end < old) {
+		for (uint va = hi; va < lo; va += PAGE)
+			unmap(cur, va);
+	}
+	cur->brkend = end;
+	return old;
 }

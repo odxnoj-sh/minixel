@@ -84,8 +84,10 @@ static int countfd(int fds)
 
 static volatile int private = 91;
 static int heapcheck(void);
+static int stablecheck(void);
 int main(int ac, char **av)
 {
+	if(ac==2&&eq(av[1],"stable")){if(stablecheck())return fail("stability regression");put(1,"syscall boundaries, memory rollback, sparse files, FPU and segment isolation passed\n");return 0;}
 	if(ac==2&&eq(av[1],"heap")){if(heapcheck())return fail("heap exhaustion");put(1,"heap and OOM rollback passed\n");return 0;}
 	(void)av;
 	int pid = S(GETPID, 0, 0, 0), cs;
@@ -149,6 +151,21 @@ int main(int ac, char **av)
 	close(snapshot);
 	if (field("/kern/memory", "allocated") != before)
 		return fail("frame reclamation");
+	/* A broken pipe must be reported ready even when its buffer is full. */
+	if (S(PIPE, gate, 0, 0)<0)
+		return fail("ready pipe");
+	if (S(READY,gate[0],RD,0)!=0 || S(READY,gate[1],WR,0)!=1 ||
+	    S(READY,gate[0],WR,0)>=0 || S(READY,gate[1],RD,0)>=0)
+		return fail("ready direction");
+	char full[4096]={0};
+	if (write(gate[1],full,sizeof(full))!=sizeof(full) || S(READY,gate[1],WR,0)!=0)
+		return fail("ready full pipe");
+	close(gate[0]);
+	if (S(READY,gate[1],WR,0)!=1 || write(gate[1],"x",1)>=0)
+		return fail("ready broken pipe");
+	close(gate[1]);
+	if (field("/kern/memory", "allocated") != before)
+		return fail("ready pipe reclamation");
 	if (hasfd(pid, 19) || countfd(19) != 19 || !hasfd(pid, 19))
 		return fail("descriptor inspection");
 	close(19);
@@ -195,4 +212,70 @@ static int heapcheck(void){
  if(n==0)return 1;write(gate[1],"start",n);int exhausted=0;for(int i=0;i<n;i++){char c;if(read(report[0],&c,1)!=1)return 1;exhausted|=c=='x';}
  write(release[1],"ready",n);for(int i=0;i<n;i++){int s;if(wait(pids[i],&s)!=pids[i]||s)return 1;}for(int i=0;i<2;i++){close(gate[i]);close(report[i]);close(release[i]);}
  return !exhausted||field("/kern/memory","allocated")!=before;
+}
+
+static int stablecheck(void)
+{
+	uint start = (uint)sbrk(0);
+	int f = open("/dev/zero", RD), s, before;
+	char b[16];
+	if (f < 0 || start < 0x40000000u || start >= 0x40400000u)
+		return 1;
+	if (read(f, (void *)0, 0) != 0 || read(f, (void *)0, 1) >= 0 ||
+	    read(f, (void *)0x403fffff, 2) >= 0 || S(0,0,0,0) >= 0 ||
+	    S(-1,0,0,0) >= 0 || S(OPEN,0,RD,0) >= 0 ||
+	    S(STAT,"/",0,0) >= 0 || S(GETCWD,0,16,0) >= 0 ||
+	    S(PIPE,0,0,0) >= 0 || S(DUP,f,24,0) >= 0 ||
+	    S(READY,f,3,0) >= 0 || S(KILL,1,0,0) >= 0 ||
+	    S(SLEEP,0x80000000u,0,0) >= 0 || S(SLEEP,1,2,0) >= 0 ||
+	    S(CLOSE,0xffffffffu,0,0) >= 0 || S(READDIR,f,b,0) >= 0)
+		return 1;
+	if (sbrk(1) == (void *)-1 || sbrk(1) == (void *)-1)
+		return 1;
+	((char *)start)[1] = 99;
+	if (sbrk(-1) == (void *)-1 || sbrk(1) == (void *)-1 ||
+	    ((char *)start)[1] || sbrk(-2) == (void *)-1 ||
+	    (uint)sbrk(0) != start || sbrk(-1) != (void *)-1)
+		return 1;
+	close(f);
+	before = field("/kern/memory", "allocated");
+	/* Preserve a stale open offset across truncate; the gap must be zero. */
+	const char *path = "/tmp/stable-file";
+	f = open(path, RW|CREATE|TRUNC);
+	if (f < 0 || write(f,"0123456789",10) != 10)
+		return 1;
+	int g = open(path, WR|TRUNC);
+	if (g < 0 || close(g) < 0 || write(f,"X",1) != 1 || close(f) < 0)
+		return 1;
+	f = open(path,RD);
+	if (f < 0 || read(f,b,11) != 11 || b[10] != 'X')
+		return 1;
+	for (int i=0;i<10;i++) if (b[i]) return 1;
+	close(f);
+	if (S(UNLINK,path,0,0) < 0)
+		return 1;
+	/* FPU values survive fork, blocking and another process's FPU use. */
+	asm volatile ("fld1":::"memory");
+	int p = fork();
+	if (!p) {
+		asm volatile ("fld1; faddp":::"memory");
+		S(SLEEP,3,0,0);
+		int v; asm volatile ("fistpl %0":"=m"(v));
+		exit(v==2?0:1);
+	}
+	if (p < 0) return 1;
+	S(SLEEP,6,0,0);
+	int v; asm volatile ("fistpl %0":"=m"(v));
+	if (v != 1 || wait(p,&s) != p || s) return 1;
+	ushort fs, gs;
+	asm volatile ("xor %%eax,%%eax; mov %%ax,%%fs; mov %%ax,%%gs":::"eax","memory");
+	S(GETPID,0,0,0);
+	asm volatile ("mov %%fs,%0; mov %%gs,%1":"=r"(fs),"=r"(gs));
+	asm volatile ("mov $35,%%ax; mov %%ax,%%fs; mov %%ax,%%gs":::"eax","memory");
+	if (fs || gs) return 1;
+	for (int i=0;i<48;i++) {
+		p=fork();if(!p)exit(i);
+		if(p<0||wait(p,&s)!=p||s!=i)return 1;
+	}
+	return field("/kern/memory","allocated") != before;
 }

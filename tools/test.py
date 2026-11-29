@@ -1,13 +1,17 @@
 import hashlib,json,os,re,select,shutil,socket,subprocess,tempfile,time,traceback
 from pathlib import Path
 from size import measure
+if not shutil.which("qemu-system-i386"):
+    raise SystemExit("QEMU unavailable: guest acceptance tests NOT RUN")
 iso=Path('dist/minixel.iso')
 results=[]
+GREETING="Welcome to MINIXEL!\nType help for available commands.\n"
 def sha(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 class Guest:
     def __init__(self,temp,ram=16,disk=None,network=False):
         self.qpath=Path(temp)/'qmp'
+        self.first_prompt=True
         self.p=subprocess.Popen(['qemu-system-i386','-accel','tcg','-cpu','pentium3','-m',str(ram)+'M','-cdrom',str(iso),'-boot','d','-display','none','-monitor','none','-serial','stdio','-no-reboot','-qmp',f'unix:{self.qpath},server=on,wait=off']+(['-netdev','user,id=lan','-device','rtl8139,netdev=lan'] if network else ['-nic','none'])+(['-drive',f'file={disk},format=raw,if=ide,index=0'] if disk else []),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         self.sock=socket.socket(socket.AF_UNIX)
         for i in range(100):
@@ -32,7 +36,12 @@ class Guest:
             data=os.read(self.p.stdout.fileno(),8192)
             if not data:raise RuntimeError('guest stopped '+repr(out[-300:]))
             out+=data
-        return out[:-2].replace(b'\r',b'').decode('ascii')
+        text=out[:-2].replace(b'\r',b'').decode('ascii')
+        if self.first_prompt:
+            self.first_prompt=False
+            if text!=GREETING:raise AssertionError(f'boot greeting: {text!r}')
+            return ''
+        return text
     def cmd(self,line):
         self.p.stdin.write(line.encode()+b'\n');self.p.stdin.flush()
         out=self.prompt()
@@ -71,11 +80,17 @@ def keyboard():
         for y in range(16):
             row=0
             for x in range(8):
-                i=3*(y*720+col*9+x)
+                i=3*((32+y)*720+col*9+x)
                 row=(row<<1)|bool(max(pixels[i:i+3]))
             expect(row,glyphs[(ord(ch)-32)*16+y])
+def timing(vm):
+    start=time.monotonic()
+    expect(vm.cmd('sleep 1'),'')
+    elapsed=time.monotonic()-start
+    assert elapsed>=0.8, f'sleep too short: {elapsed:.3f}s'
+
 def namespace():
-    for path,names in [('/',('bin','dev','etc','home','kern','proc','tmp','usr')),('/bin',tuple(p.name for p in Path('build/bin').iterdir())),('/dev',('cons','null','zero','kbd','serial')),('/kern',('arch','boot','cpu','devices','files','frames','hostname','interrupts','memory','scheduler','storage','syscalls','trace','tracectl','uptime','version','power','rtc','heap','identity','limits','tracesummary','network'))]:
+    for path,names in [('/',('bin','dev','etc','home','kern','proc','tmp','usr')),('/bin',tuple(p.name for p in Path('build/bin').iterdir())),('/dev',('cons','null','zero','kbd','serial','fb','mouse','vga')),('/kern',('arch','boot','cpu','devices','files','frames','hostname','interrupts','memory','scheduler','storage','syscalls','trace','tracectl','uptime','version','power','rtc','heap','identity','limits','tracesummary','network'))]:
         expect(set(g.cmd('ls '+path).splitlines()),set(names))
     procs=g.cmd('ls /proc').splitlines()
     assert '1' in procs and '2' in procs and len(procs)==3
@@ -88,11 +103,16 @@ def inspect():
     assert int(vals['usable'])+int(vals['reserved'])==int(vals['total'])
 def fetch():
     out=g.cmd('fetch -n');includes(out,'root@minixel','os:','kernel:','arch:','cpu:','uptime:','memory:','shell:','procs:')
+    assert '/\\__' not in out
     art=Path('root/usr/share/misc/mascot')
-    logo=art.read_text() if art.exists() else ''
+    assert art.exists(),'mascot artwork is missing'
+    logo=art.read_text()
+    assert '/\\__' in logo and '`---------' in logo
+    assert min(len(l)-len(l.lstrip(' ')) for l in logo.splitlines() if l.strip())==0
     expect(g.cmd('fetch -l'),logo)
     full=g.cmd('fetch').splitlines()
     for row,line in zip(full,logo.splitlines()):assert row.startswith(line)
+    includes(full[0],'/\\__','root@minixel')
     includes('\n'.join(full),'root@minixel','i686','/bin/sh')
 def tracing():
     t=g.cmd('trace -r /bin/ls /');includes(t,'bin\n','syscall_enter readdir','syscall_exit readdir 1 ','syscall_exit readdir 0 ',' exec ',' exit ')
@@ -105,6 +125,66 @@ def text():
     expect(g.cmd("printf 'abc\\nab1\\nzabc\\n' | grep '^ab[a-z]*$' | tr a-z A-Z"),'ABC\n')
     expect(g.cmd("printf 'a\\nthird\\n.\\nw /tmp/edited\\nq\\n' | ed; cat /tmp/edited"),'6\nthird\n')
     expect(g.cmd('cat /tmp/output | od'),'7a 0a \n')
+    files=' '.join(f'/tmp/tee-{i}' for i in range(21))
+    expect(g.cmd(f"printf 'payload\\n' | tee {files}; echo $?; cat /tmp/tee-0 /tmp/tee-20"),'payload\n0\npayload\npayload\n')
+    files=' '.join(f'/tmp/tee2-{i}' for i in range(22))
+    expect(g.cmd(f"printf 'payload\\n' | tee {files}; echo $?; test -e /tmp/tee2-0 || echo absent"),'1\nabsent\n')
+def documented():
+    out = g.cmd('help')
+    includes(out,
+             'MINIXEL installed commands (* = manual):',
+             'Builtins:',
+             '* documented;')
+
+    commands = []
+    builtins = []
+
+    for line in out.splitlines()[1:]:
+        if line.startswith('Builtins:'):
+            builtins.extend(line.split()[1:])
+        elif line.startswith('* documented;'):
+            continue
+        else:
+            commands.extend(line.split())
+
+    installed = {p.name for p in Path('build/bin').iterdir()}
+    manuals = {p.name for p in Path('root/usr/share/man').iterdir()}
+
+    expected = {
+        name + ('*' if name in manuals else '')
+        for name in installed
+    }
+
+    expected_builtins = {
+        name + ('*' if name in manuals else '')
+        for name in ('cd', 'exit', 'export')
+    }
+
+    assert set(commands) == expected
+    assert len(commands) == len(expected)
+    assert set(builtins) == expected_builtins
+    assert len(builtins) == len(expected_builtins)
+
+    includes(g.cmd('help cat; help fetch; man cd; man exit; man export'),
+             'cat [file ...]', 'fetch [-l | -n]',
+             'cd [directory]', 'exit [status]', 'export NAME=value')
+def extras():
+    includes(g.cmd('help'),'MINIXEL installed commands (* = manual):','help*','Builtins: cd* exit* export*')
+    includes(g.cmd('help ls'),'ls [-al] [path ...]')
+    expect(g.cmd('test -e /bin/welcome; echo $?; sh -c true; echo $?'),'1\n0\n')
+    expect(g.cmd("printf 'abc\\ndef\\n' | rev"),'cba\nfed\n')
+    expect(g.cmd("printf 'abc\\ndef\\n' | tac"),'def\nabc\n')
+    expect(g.cmd("printf 'a\\tb\\n' | expand"),'a       b\n')
+    expect(g.cmd("printf '        x\\n' | unexpand"),'\tx\n')
+    expect(g.cmd("printf 'abcdefghij\\n' | fold -w 4"),'abcd\nefgh\nij\n')
+    expect(g.cmd("printf 'a\\n\\nb\\n' | nl"),'     1\ta\n\n     2\tb\n')
+    expect(g.cmd('seq 3'),'1\n2\n3\n')
+    expect(g.cmd('seq 1 2 9'),'1\n3\n5\n7\n9\n')
+    expect(g.cmd('seq 0.1 0.1 0.3'),'0.1\n0.2\n0.3\n')
+    expect(g.cmd('seq -w 8 10'),'08\n09\n10\n')
+    expect(g.cmd("printf 'abc' | cksum"),'1219131554 3\n')
+    expect(g.cmd('which ls'),'/bin/ls\n')
+    expect(g.cmd('which missing; echo $?'),'1\n')
 def basic():
     expect(g.cmd('echo hello > /tmp/test; cat /tmp/test; cat /tmp/test | wc -c; echo hello > /dev/null'),'hello\n6\n')
     expect(g.cmd('mkdir /tmp/d; cd /tmp/d; pwd; echo text >a; ln a b; echo more >>b; cp a c; cmp b c && mv c d; cat d; rm a b d; cd /; rmdir /tmp/d; test -d /tmp/d || echo removed'),'/tmp/d\ntext\nmore\nremoved\n')
@@ -132,30 +212,55 @@ def persist():
     with Guest(tmp,8,disk) as vm:
         expect(vm.prompt(),'');includes(vm.cmd('cat /kern/storage; sync; echo $?'),'state unrecognized\n1\n')
     expect(sha(disk),before)
+def missing_home():
+    disk=Path(tmp)/'missing.img';shutil.copyfile('dist/minixel.img',disk)
+    with Guest(tmp,8,disk) as vm:
+        expect(vm.prompt(),'')
+        expect(vm.cmd('mkdir /home/d; echo kept >/home/d/f; sync; echo $?; cat /kern/storage'),'0\nstate ready\nsubtree /home\ngeneration 1\ncapacity_bytes 1048576\n')
+        expect(vm.cmd('rm /home/d/f; rmdir /home/d; rmdir /home; echo $?; sync; echo $?; cat /kern/storage'),'0\n1\nstate ready\nsubtree /home\ngeneration 1\ncapacity_bytes 1048576\n')
+    with Guest(tmp,8,disk) as vm:
+        expect(vm.prompt(),'')
+        expect(vm.cmd('cat /home/d/f; cat /kern/storage'),'kept\nstate ready\nsubtree /home\ngeneration 1\ncapacity_bytes 1048576\n')
 error=None
 try:
     with tempfile.TemporaryDirectory(dir='build') as tmp:
         tmp=str(Path(tmp).resolve())
         with Guest(tmp) as g:
-            test('silent BIOS ISO boot, 16 MiB',lambda:expect(g.prompt(),''))
-            test('PS/2 command and native 80x25 Courier glyph pixels',keyboard)
+            test('BIOS ISO boot and interactive greeting, 16 MiB',lambda:expect(g.prompt(),''))
+            test('PS/2 command and native 80x25 Bunix-derived glyph pixels',keyboard)
+            cmdtest('VGA-only device output and missing network diagnostic','echo vga-only >/dev/vga; echo $?; ping 10.0.2.2; echo $?','0\nping: no supported network interface\n1\n')
             test('root, executable, device, kernel and process directories',namespace)
             test('runtime inspection and memory accounting',inspect)
             test('redirection, pipes, files, links, permissions and native commands',basic)
             test('shell environment, PATH, quotes, status, scripts and conditionals',shell)
             test('text processing pipelines',text)
+            test('extra Unix utilities, help and non-interactive shell',extras)
+            test('help lists every installed command and accurate manual markers',documented)
+            from mcctest import compiler
+            test('native mcc: compile, execute, arithmetic, recursion, output safety and errors',lambda:compiler(g,expect,includes))
             test('trace real syscall entry, success, EOF and failure',tracing)
             test('installed manuals',lambda:includes(g.cmd('man ls; man ping; man uname; man missing; echo $?'),'ls [-al]','ping [-c count]','uname [-a | -m]','man: no entry','1\n'))
             cmdtest('pathname expansion and quoting',"mkdir /tmp/glob; cd /tmp/glob; touch ba aa .hidden; echo ?a; echo '*' b* z*; cd /","aa ba\n* ba z*\n")
             test('fetch modes, artwork availability and runtime fields',fetch)
             cmdtest('ring 3, isolation faults, blocked pipe, preemption, process lifetime, frame reclamation, fd snapshots, kill and malformed ELF','check','CPL3 protection fork wait allocation reclamation snapshots descriptors preemption kill ELF validation passed\n')
             cmdtest('heap allocation, cross-page access and physical exhaustion rollback','check heap','heap and OOM rollback passed\n')
+            cmdtest('stability: syscall boundaries, sparse gaps, FPU and segment context, 48 process cycles','check stable','syscall boundaries, memory rollback, sparse files, FPU and segment isolation passed\n')
+            cmdtest('cp does not truncate destination if source is unreadable','echo saved >/tmp/keep; touch /tmp/noaccess; chmod 0 /tmp/noaccess; cp /tmp/noaccess /tmp/keep; echo $?; cat /tmp/keep; rm /tmp/keep /tmp/noaccess','1\nsaved\n')
+            test('one-second sleep, host monotonic lower bound',lambda:timing(g))
             cmdtest("shell stdin, brace expansion and native identity", "export V=ok; echo 'echo ${V}' | sh; whoami", "ok\nroot\n")
             test('trace summary and concise result',lambda:includes(g.cmd('trace -s true; trace true'),'exec 1','exec('))
             test('process self and RTC',lambda:includes(g.cmd('cat /proc/self/maps; date'),'0x40000000','-'))
+        from wmtest import graphical, resolutions
+        with tempfile.TemporaryDirectory(dir='build') as graphics_tmp:
+            test('3 MiB: framebuffer, PS/2 input, master-stack tiling, Super shortcuts, maximize, minimize, close, shell, scrolling and resource cleanup',lambda:graphical(Guest,graphics_tmp,3,'dist/screenshots'))
+        with tempfile.TemporaryDirectory(dir='build') as graphics_tmp:
+            test('8 MiB: four tiled msh windows and cleanup',lambda:graphical(Guest,graphics_tmp,8,'dist/screenshots'))
+        with tempfile.TemporaryDirectory(dir='build') as mode_tmp:
+            test('32 MiB: selected VGA modes, integer-scaled glyphs, tiling and resource cleanup',lambda:resolutions(Guest,mode_tmp,'dist/screenshots'))
         from nettest import network
         test('8 MiB RTL8139 DHCP, ARP, IPv4, ICMP, UDP DNS, TCP echo, HTTP, timeout and slot reclamation',lambda:network(Guest,tmp,expect,includes))
         test('8 MiB boots, explicit commits, hardlink restore, damaged-bank fallback and unrecognized disk protection',persist)
+        test('8 MiB snapshot rejects missing /home and keeps the previous generation',missing_home)
 except Exception as e:
     error=e;traceback.print_exc()
 finally:

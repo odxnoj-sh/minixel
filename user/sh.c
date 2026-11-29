@@ -251,14 +251,19 @@ static int pipeline(struct token *t, int n)
 		int p = fork();
 		if (!p) {
  if(scriptfd>2)close(scriptfd);
-			if (prev >= 0) {
-				dup(prev, 0);
+			if (prev >= 0 && prev != 0) {
+				if (dup(prev, 0) < 0)
+					exit(126);
 				close(prev);
 			}
 			if (pp[1] >= 0) {
-				dup(pp[1], 1);
-				close(pp[0]);
-				close(pp[1]);
+				if (pp[0] != 0 || prev < 0)
+					close(pp[0]);
+				if (pp[1] != 1) {
+					if (dup(pp[1], 1) < 0)
+						exit(126);
+					close(pp[1]);
+				}
 			}
 			if (redir(cmds + i) < 0) {
 				put(2, "redirection failed\n");
@@ -281,10 +286,15 @@ static int pipeline(struct token *t, int n)
 			break;
 		pids[launched++] = p;
 	}
-	if (prev >= 0 && launched < k + 1)
-		close(prev);
+	if (launched < k + 1) {
+		if (prev >= 0)
+			close(prev);
+		for (int i = 0; i < launched; i++)
+			S(KILL, pids[i], 0, 0);
+	}
 	for (int i = 0; i < launched; i++)
-		wait(pids[i], &rc);
+		if (wait(pids[i], &rc) != pids[i])
+			rc = 1;
 	return launched == k + 1 ? rc : 1;
 }
 
@@ -304,6 +314,193 @@ static void line(char *s)
 	}
 }
 
+#define PLEN 2
+#define HIST 8
+static char hist[HIST][1024];
+static int histn;
+static void hcopy(char *d, const char *s)
+{
+	while ((*d++ = *s++));
+}
+static void back(int n)
+{
+	while (n-- > 0)
+		put(1, "\b");
+}
+static void redraw(const char *b, int n, int pos, int oldn, int oldpos)
+{
+	back(PLEN + oldpos);
+	put(1, "# ");
+	send(1, b, n);
+	int end = n > oldn ? n : oldn;
+	for (int i = n; i < end; i++)
+		put(1, " ");
+	back(end - pos);
+}
+static void remember(const char *s)
+{
+	if (!*s)
+		return;
+	if (histn == HIST) {
+		for (int i = 1; i < HIST; i++)
+			hcopy(hist[i - 1], hist[i]);
+		histn--;
+	}
+	hcopy(hist[histn++], s);
+}
+static int edit(int f, char *buf)
+{
+	int n = 0, pos = 0, hindex = histn, overflow = 0;
+	for (;;) {
+		char c;
+		if (read(f, &c, 1) != 1) {
+			buf[n] = 0;
+			return 0;
+		}
+		uchar k = (uchar) c;
+		if (k == '\n') {
+			put(1, "\n");
+			if(overflow){put(2,"line too long\n");status=2;return -2;}
+			buf[n] = 0;
+			remember(buf);
+			return 1;
+		}
+		if (k == 3) {
+			status=130;
+			put(1, "^C\n");
+			return -2;
+		}
+		if (k == 4) {
+			if (!n)
+				return 0;
+			if (pos < n) {
+				for (int i = pos; i < n - 1; i++)
+					buf[i] = buf[i + 1];
+				n--;
+				redraw(buf, n, pos, n + 1, pos);
+			}
+			continue;
+		}
+		if (k == 8 || k == 127) {
+			if (pos) {
+				for (int i = pos - 1; i < n - 1; i++)
+					buf[i] = buf[i + 1];
+				n--;
+				pos--;
+				redraw(buf, n, pos, n + 1, pos + 1);
+			}
+			continue;
+		}
+		if (k == KEY_LEFT) {
+			if (pos) {
+				put(1, "\b");
+				pos--;
+			}
+			continue;
+		}
+		if (k == KEY_RIGHT) {
+			if (pos < n) {
+				send(1, buf + pos, 1);
+				pos++;
+			}
+			continue;
+		}
+		if (k == KEY_HOME || k == 1) {
+			back(pos);
+			pos = 0;
+			continue;
+		}
+		if (k == KEY_END || k == 5) {
+			send(1, buf + pos, n - pos);
+			pos = n;
+			continue;
+		}
+		if (k == KEY_DEL) {
+			if (pos < n) {
+				for (int i = pos; i < n - 1; i++)
+					buf[i] = buf[i + 1];
+				n--;
+				redraw(buf, n, pos, n + 1, pos);
+			}
+			continue;
+		}
+		if (k == KEY_UP) {
+			if (hindex > 0) {
+				int oldn = n, oldpos = pos;
+				hindex--;
+				hcopy(buf, hist[hindex]);
+				n = len(buf);
+				pos = n;
+				redraw(buf, n, pos, oldn, oldpos);
+			}
+			continue;
+		}
+		if (k == KEY_DOWN) {
+			int oldn = n, oldpos = pos;
+			if (hindex < histn - 1) {
+				hindex++;
+				hcopy(buf, hist[hindex]);
+			} else {
+				hindex = histn;
+				buf[0] = 0;
+			}
+			n = len(buf);
+			pos = n;
+			redraw(buf, n, pos, oldn, oldpos);
+			continue;
+		}
+		if (k == 11) {
+			int oldn = n, oldpos = pos;
+			n = pos;
+			redraw(buf, n, pos, oldn, oldpos);
+			continue;
+		}
+		if (k == 21) {
+			int oldn = n, oldpos = pos;
+			n = pos = 0;
+			redraw(buf, n, pos, oldn, oldpos);
+			continue;
+		}
+		if (k == 12) {
+			put(1, "\f");
+			put(1, "# ");
+			send(1, buf, n);
+			back(n - pos);
+			continue;
+		}
+		if (k == 23) {
+			int oldn = n, oldpos = pos, start = pos;
+			while (start && buf[start - 1] == ' ')
+				start--;
+			while (start && buf[start - 1] != ' ')
+				start--;
+			for (int i = start; i < n - (pos - start); i++)
+				buf[i] = buf[i + (pos - start)];
+			n -= pos - start;
+			pos = start;
+			redraw(buf, n, pos, oldn, oldpos);
+			continue;
+		}
+		if(k=='\t') k=c=' ';
+		if (k >= 32 && k < 127) {
+			if (n >= 1023){overflow=1;continue;}
+			if (pos == n) {
+				buf[n++] = k;
+				pos++;
+				send(1, &c, 1);
+			} else {
+				for (int i = n; i > pos; i--)
+					buf[i] = buf[i - 1];
+				buf[pos] = k;
+				int oldn = n, oldpos = pos;
+				n++;
+				pos++;
+				redraw(buf, n, pos, oldn, oldpos);
+			}
+		}
+	}
+}
+
 int main(int ac, char **av)
 {
 	for (char **p = env; *p; p++)
@@ -313,32 +510,27 @@ int main(int ac, char **av)
 		line(av[2]);
 		return status;
 	}
-	int f = ac > 1 ? open(av[1], RD) : 0;
+	int force=ac==2&&eq(av[1],"-i");
+	int f = ac > 1 && !force ? open(av[1], RD) : 0;
 	if (f < 0)
 		return 1;
-	scriptfd=f;int interactive=ac==1&&S(ISATTY,0,0,0);
+	scriptfd=f;int interactive=force||(ac==1&&S(ISATTY,0,0,0));
 	char buf[1024];
+	if (interactive) put(1,"Welcome to MINIXEL!\nType help for available commands.\n");
 	for (;;) {
-		if (interactive)
+		if (interactive) {
 			put(1, "# ");
+			int r = edit(f, buf);
+			if (r == 0)
+				return status;
+			if (r > 0)
+				line(buf);
+			continue;
+		}
 		int n = 0, overflow = 0;
 		char c = 0;
 		int r;
 		while ((r = read(f, &c, 1)) == 1) {
-			if (interactive && c == 4) {
-				if (!n)
-					r = 0;
-				break;
-			}
-			if (interactive && (c == 8 || c == 127)) {
-				if (n) {
-					n--;
-					put(1, "\b \b");
-				}
-				continue;
-			}
-			if (interactive)
-				send(1, &c, 1);
 			if (c == '\n')
 				break;
 			if (n == 1023)
