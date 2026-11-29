@@ -1,4 +1,4 @@
-MINIXEL 0.3-dev
+MINIXEL 0.3
 
 BIOS loads an El Torito no-emulation boot sector. The loader reads the
 kernel from the CD with INT 13h, obtains the E820 map, enables A20 and

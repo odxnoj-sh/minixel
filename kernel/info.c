@@ -156,7 +156,7 @@ int info(int id, int pid, char *s, int cap)
 	}
 	switch (id) {
 	case 0:
-		word(b, "MINIXEL 0.3-dev\n");
+		word(b, "MINIXEL 0.3\n");
 		break;
 	case 1:
 		word(b, "i686\n");

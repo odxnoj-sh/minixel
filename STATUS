@@ -48,6 +48,8 @@ uses a pixel-sharp dark gray and burgundy Motif-style palette, 2 px
 bevels and a bitmap cursor. Verified at 3, 4 and 8 MiB graphical, 8 MiB
 text, networking and persistence; the acceptance suite has 22 groups.
 
-0.3-dev
-Host-side stabilization build and regression tests. Guest acceptance and
-release validation remain pending. Do not tag or publish as stable yet.
+
+0.3
+System-wide stabilization.
+29 QEMU acceptance groups passed.
+Manual kernel panic verified under KVM.

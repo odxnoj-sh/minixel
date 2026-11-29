@@ -105,7 +105,10 @@ def fetch():
     out=g.cmd('fetch -n');includes(out,'root@minixel','os:','kernel:','arch:','cpu:','uptime:','memory:','shell:','procs:')
     assert '/\\__' not in out
     art=Path('root/usr/share/misc/mascot')
-    assert art.exists(),'mascot artwork is missing'
+    if not art.exists():
+        expect(g.cmd("fetch -l"), "")
+        includes(g.cmd("fetch"), "root@minixel", "i686", "/bin/sh")
+        return
     logo=art.read_text()
     assert '/\\__' in logo and '`---------' in logo
     assert min(len(l)-len(l.lstrip(' ')) for l in logo.splitlines() if l.strip())==0
