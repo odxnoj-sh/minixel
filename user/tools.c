@@ -20,7 +20,7 @@ CMD(sync)
 	int f = open("/dev/storectl", WR);
 	if (f < 0)
 		return 1;
-	int rc = write(f, "sync", 4) != 4;
+	int rc = send(f, "sync", 4) < 0;
 	if (close(f) < 0)
 		rc = 1;
 	return rc;
@@ -972,7 +972,9 @@ CMD(trace)
 	if (ac <= first)
 		return 2;
 	int f = open("/kern/tracectl", WR);
-	if (f < 0 || write(f, "next", 4) != 4) {
+	if (f < 0 || send(f, "next", 4) < 0) {
+		if (f >= 0)
+			close(f);
 		put(2, "trace: unavailable\n");
 		return 1;
 	}
@@ -987,7 +989,7 @@ CMD(trace)
 		if (mode==1?show("/kern/tracesummary"):mode==2?show("/kern/trace"):prettytrace())
 			s = 1;
 	}
-	if (write(f, "off", 3) != 3)
+	if (send(f, "off", 3) < 0)
 		s = 1;
 	close(f);
 	return s;
@@ -1230,9 +1232,10 @@ CMD(panic)
 	}
 	int f = open("/kern/power", WR);
 	if (f >= 0) {
-		int rc = write(f, "panic", 5);
-		close(f);
-		if (rc == 5)
+		int rc = send(f, "panic", 5) < 0;
+		if (close(f) < 0)
+			rc = 1;
+		if (!rc)
 			return 0;
 	}
 	put(2, "panic: disabled (build with PANIC_TEST=1)\n");
