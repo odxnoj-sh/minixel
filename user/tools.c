@@ -21,7 +21,8 @@ CMD(sync)
 	if (f < 0)
 		return 1;
 	int rc = write(f, "sync", 4) != 4;
-	close(f);
+	if (close(f) < 0)
+		rc = 1;
 	return rc;
 }
 
@@ -375,7 +376,13 @@ CMD(ps)
 
 CMD(kill)
 {
-	return ac != 2 || S(KILL, integer(av[1]), 0, 0) < 0;
+ if(ac<2){put(2,"usage: kill pid ...\n");return 2;}
+ int rc=0;
+ for(int i=1;i<ac;i++){
+  int pid=integer(av[i]);
+  if(pid<=1||S(KILL,pid,0,0)<0)rc=report("kill",av[i]);
+ }
+ return rc;
 }
 
 CMD(sleep)
@@ -1011,7 +1018,8 @@ static char *value(char *s, const char *key)
 CMD(fetch)
 {
 	int no = ac == 2 && eq(av[1], "-n"), only = ac == 2 && eq(av[1], "-l");
-	if (ac > 1 && !no && !only)
+	int vertical = ac == 2 && eq(av[1], "-v");
+	if (ac > 1 && !no && !only && !vertical)
 		return 2;
 	if (only) {
 		int f = open("/usr/share/misc/mascot", RD);
@@ -1065,6 +1073,20 @@ CMD(fetch)
 			width = n;
 		if (*p)
 			p++;
+	}
+	if (vertical && *art) {
+		/* Preserve the mascot exactly, then print the fields below it. */
+		for (char *q = art; *q;) {
+			char *start = q;
+			while (*q && *q != '\n')
+				q++;
+			send(1, start, q - start);
+			nl();
+			if (*q)
+				q++;
+		}
+		width = 0;
+		art[0] = 0;
 	}
 	char *p = art;
 	for (int i = 0; i < 9 || *p; i++) {

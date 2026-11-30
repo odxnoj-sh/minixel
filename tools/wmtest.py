@@ -1,4 +1,4 @@
-import struct,time,zlib
+import os,select,struct,time,zlib
 from pathlib import Path
 
 def graphical(Guest,tmp,ram,save=None):
@@ -9,7 +9,8 @@ def graphical(Guest,tmp,ram,save=None):
             f=dict(line.split() for line in vm.cmd('df').splitlines())
             return m['allocated'],f['open_files'],f['pipes'],len(vm.cmd('ls /proc').splitlines())
         before=resources()
-        vm.p.stdin.write(b'wm\n');vm.p.stdin.flush();time.sleep(.4)
+        cmd='wm --defaults -r 640x480 -s 1'
+        vm.p.stdin.write((cmd+'\n').encode());vm.p.stdin.flush();time.sleep(.4)
         def shot():
             p=Path(tmp).resolve()/'display.ppm'
             vm.qmp('screendump',{'filename':str(p)})
@@ -105,7 +106,21 @@ def graphical(Guest,tmp,ram,save=None):
                 time.sleep(.04)
             capture('debug-failure',img)
             raise AssertionError(message)
-        img=settle(lambda im:focused(im,2,2),'initial title')
+        # VGA can remain in text mode briefly while the process starts.
+        # Wait for the same initial title assertion, then report serial diagnostics.
+        deadline=time.monotonic()+4
+        while True:
+            dims,img=shot()
+            if dims==(640,480) and focused(img,2,2):break
+            if time.monotonic()>=deadline:
+                serial=b''
+                while select.select([vm.p.stdout],[],[],0)[0]:
+                    part=os.read(vm.p.stdout.fileno(),8192)
+                    if not part:break
+                    serial+=part
+                if dims==(640,480):capture('debug-failure',img)
+                raise AssertionError(f'WM initial title unavailable at {ram} MiB: {dims}; serial={serial[-2000:]!r}')
+            time.sleep(.04)
         assert pixel(img,0,0)==root
         colors=set(zip(img[0::3],img[1::3],img[2::3]))
         assert all(any(near(rgb,v) for v in (0,48,80,136,168,208,255)) for rgb in colors),colors
@@ -119,6 +134,10 @@ def graphical(Guest,tmp,ram,save=None):
         def phrase(img,x,y,text,ink=208):
             return all(visible(img,x+6*i,y,c,ink) for i,c in enumerate(text))
         settle(lambda im:phrase(im,6,17,'Welcome to MINIXEL!'),'msh startup greeting and Bunix glyphs')
+        if ram>=8:
+            command('sleep 30');time.sleep(.3);key('ctrl-c')
+            settle(lambda im:any(phrase(im,6,17+j*10,'^C') for j in range(44)),
+                   'Ctrl-C interrupts a foreground msh process')
         command('seq 1 90')
         settle(lambda im:any(phrase(im,6,17+j*10,'90') for j in range(44)),'scrolled terminal output')
         key('pgup')
@@ -161,6 +180,8 @@ def graphical(Guest,tmp,ram,save=None):
         settle(lambda im:focused(im,2,2) and near(pixel(im,104,465),80),'minimize and expand remaining tile')
         click(120,466)
         settle(lambda im:focused(im,353,2) and inactive(im,2,2),'restore minimized tile')
+        if ram>=8:
+            command('sleep 30');time.sleep(.3)
         key('meta_r-q')
         settle(lambda im:focused(im,2,2) and near(pixel(im,637,200),168),'right Super close and retile')
         # Menu creation remains available; repeat open/close to detect leaks.
@@ -194,7 +215,7 @@ def graphical(Guest,tmp,ram,save=None):
             capture('mixed-layout',screen())
             key('meta_l-t')
             settle(lambda im:focused(im,353,2) and inactive(im,2,2),'restore reserved tile slot')
-        key('esc');assert vm.prompt()=='wm\n';assert shot()[0]==(720,400)
+        key('esc');assert vm.prompt()==cmd+'\n';assert shot()[0]==(720,400)
         assert vm.cmd('cat /tmp/window1 /tmp/window2')=='first\nsecond\n'
         assert vm.cmd('cat /tmp/edit')=='abc\n'
         assert vm.cmd('rm /tmp/window1 /tmp/window2 /tmp/edit')==''
@@ -212,7 +233,7 @@ def resolutions(Guest,tmp,save=None):
             return m['allocated'],f['open_files'],f['pipes'],len(vm.cmd('ls /proc').splitlines())
         before=resources()
         for bad in ('wm -r 999x999','wm -s 0','wm -s 3','wm -r','wm -s 2 -s 1'):
-            out=vm.cmd(bad+'; echo $?')
+            out=vm.cmd(bad.replace('wm ','wm --defaults ',1)+'; echo $?')
             assert out.startswith('usage: wm ') and out.endswith('2\n'),out
         glyphs=bytes.fromhex(Path('font/bunix.hex').read_text())
         def shot():
@@ -235,7 +256,7 @@ def resolutions(Guest,tmp,save=None):
         for width,height,opt,scale in ((640,480,'2',2),(1024,768,'1',1),
                                        (1280,720,'auto',2),(1920,1080,'2',2),
                                        (1920,1080,'3',3),(1920,1080,'1',1)):
-            cmd=f'wm -r {width}x{height} -s {opt}'
+            cmd=f'wm --defaults -r {width}x{height} -s {opt}'
             vm.p.stdin.write((cmd+'\n').encode());vm.p.stdin.flush()
             def pixel(img,x,y):
                 at=(y*width+x)*3;return img[at:at+3]
@@ -276,7 +297,7 @@ def resolutions(Guest,tmp,save=None):
             assert shot()[:2]==(720,400),cmd+' text restore'
             assert resources()==before,cmd+' resource leak'
         for tool in ('orbit','beacon'):
-            cmd='wm -a '+tool
+            cmd='wm --defaults -a '+tool
             vm.p.stdin.write((cmd+'\n').encode());vm.p.stdin.flush()
             width,height,scale=640,480,1
             def toolready(w,h,img):

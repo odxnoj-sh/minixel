@@ -75,7 +75,8 @@ def keyboard():
     g.qmp('screendump',{'filename':str(ppm)})
     magic,dimensions,depth,pixels=ppm.read_bytes().split(b'\n',3)
     expect((magic,dimensions,depth),(b'P6',b'720 400',b'255'))
-    glyphs=bytes.fromhex(Path('font/courier.hex').read_text())
+    glyphs=Path('build/consolefont').read_bytes()
+    assert len(glyphs)==95*16, 'invalid built VGA console bitmap'
     for col,ch in enumerate('echo vga',2):
         for y in range(16):
             row=0
@@ -88,6 +89,22 @@ def timing(vm):
     expect(vm.cmd('sleep 1'),'')
     elapsed=time.monotonic()-start
     assert elapsed>=0.8, f'sleep too short: {elapsed:.3f}s'
+
+def foreground_interrupt():
+    for line in ('sleep 30', 'sleep 30 | cat', "sh -c 'sleep 30'"):
+        g.p.stdin.write(line.encode()+b'\n');g.p.stdin.flush()
+        time.sleep(.3)
+        g.p.stdin.write(b'\x03');g.p.stdin.flush()
+        out=g.prompt()
+        includes(out,line+'\n','^C\n')
+        expect(g.cmd('echo $?'),'130\n')
+        expect(g.cmd('sleep 1'),'') # allow init to reap orphaned descendants
+        listing=g.cmd('ps');assert 'sleep' not in listing, listing
+        expect(g.cmd('echo alive'),'alive\n')
+    # Idle Ctrl-C must not terminate the shell.
+    g.p.stdin.write(b'\x03');g.p.stdin.flush()
+    expect(g.prompt(),'^C\n')
+    expect(g.cmd('echo $?'),'130\n')
 
 def namespace():
     for path,names in [('/',('bin','dev','etc','home','kern','proc','tmp','usr')),('/bin',tuple(p.name for p in Path('build/bin').iterdir())),('/dev',('cons','null','zero','kbd','serial','fb','mouse','vga')),('/kern',('arch','boot','cpu','devices','files','frames','hostname','interrupts','memory','scheduler','storage','syscalls','trace','tracectl','uptime','version','power','rtc','heap','identity','limits','tracesummary'))]:
@@ -107,9 +124,18 @@ def fetch():
     art=Path('root/usr/share/misc/mascot')
     if not art.exists():art=Path('root/usr/share/misc/mascot-default')
     logo=art.read_text();expect(g.cmd('fetch -l'),logo)
+    logo_lines=logo.splitlines()
     full=g.cmd('fetch').splitlines()
-    for row,line in zip(full,logo.splitlines()):assert row.startswith(line)
+    for row,line in zip(full,logo_lines):assert row.startswith(line)
     includes('\n'.join(full),'root@minixel','i686','/bin/sh')
+    vertical=g.cmd('fetch -v').splitlines()
+    expect(vertical[:len(logo_lines)],logo_lines)
+    includes('\n'.join(vertical[len(logo_lines):]),'root@minixel','i686','/bin/sh')
+    # The msh environment must not silently change the default layout.
+    env_rows=g.cmd('export MINIXEL_MSH=1; fetch').splitlines()
+    assert len(env_rows)>=len(logo_lines)
+    for row,line in zip(env_rows,logo_lines):assert row.startswith(line)
+    expect(g.cmd('export MINIXEL_MSH='),'')
 
 def core_stress():
     expect(g.cmd('mkdir /tmp/clean; mkdir /tmp/clean/a; mkdir /tmp/clean/a/b; echo payload >/tmp/clean/a/b/f; cp /tmp/clean/a/b/f /tmp/clean/a; mv /tmp/clean/a/b /tmp/clean/b; cat /tmp/clean/a/f /tmp/clean/b/f'),'payload\npayload\n')
@@ -179,7 +205,7 @@ def documented():
     assert len(builtins) == len(expected_builtins)
 
     includes(g.cmd('help cat; help fetch; man cd; man exit; man export'),
-             'cat [file ...]', 'fetch [-l | -n]',
+             'cat [file ...]', 'fetch [-l | -n | -v]',
              'cd [directory]', 'exit [status]', 'export NAME=value')
 def extras():
     includes(g.cmd('help'),'MINIXEL installed commands (* = manual):','help*','Builtins: cd* exit* export*')
@@ -240,10 +266,11 @@ try:
         tmp=str(Path(tmp).resolve())
         with Guest(tmp) as g:
             test('BIOS ISO boot and interactive greeting, 16 MiB',lambda:expect(g.prompt(),''))
-            test('PS/2 command and native 80x25 Bunix-derived glyph pixels',keyboard)
+            test('PS/2 command and native 80x25 selected console glyph pixels',keyboard)
             cmdtest('VGA-only output and no network commands','echo vga-only >/dev/vga; echo $?; test -e /bin/ping || echo offline; test -d /net || echo no-net','0\noffline\nno-net\n')
             test('root, executable, device, kernel and process directories',namespace)
             test('runtime inspection and memory accounting',inspect)
+            test('foreground Ctrl-C, pipeline cleanup and idle shell',foreground_interrupt)
             test('redirection, pipes, files, links, permissions and native commands',basic)
             test('shell environment, PATH, quotes, status, scripts and conditionals',shell)
             test('text processing pipelines',text)

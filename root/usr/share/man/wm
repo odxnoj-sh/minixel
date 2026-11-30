@@ -1,4 +1,4 @@
-wm [-r resolution] [-s auto|1|2|3] [-b] [-w NAME|#RRGGBB|/path.ppm] [-a msh|orbit|beacon]
+wm [--defaults] [-r resolution] [-s auto|1|2|3] [-b] [-w NAME|#RRGGBB|/path.ppm] [-a msh|orbit|beacon]
 wm -h
 Select an 8-bit indexed Bochs/QEMU VGA mode at startup. Available modes:
 640x480 (default), 1024x768, 1280x720, 1920x1080.
@@ -28,6 +28,8 @@ are nonblocking; physical-display vertical sync is not guaranteed.
 Use -b to force the banked driver for troubleshooting.
 
 Configuration: /etc/wm.conf (defaults), /home/.wmrc (overrides).
+Use --defaults as the first option to ignore both files for recovery or
+repeatable tests. Normal startup still reads both configuration files.
 Keys: resolution, scale, wallpaper, gap (0-10), master (40-70).
 One key = value per line; a leading # or whitespace-separated trailing
 # starts a comment. Color values can start with #. CLI overrides config.
@@ -63,3 +65,13 @@ native WM clients run inside wm, share its four-window limit, and require
 neither OpenGL nor X11. Start one directly with wm -a orbit or wm -a beacon.
 Orbit targets 20 animation updates/s using the guest 100 Hz timer;
 actual frame rate depends on available resources. Hidden tools do not draw.
+Terminal font: font.terminal = bunix (default), console, terminal or fixedsys.
+Terminal and Fixedsys require local original Windows FON imports; UI stays Bunix.
+Wallpaper scaling: wallpaper.scale = stretch, fit, fill, center or tile.
+P6 image size and indexed palette limits still apply.
+Do not redistribute imported Windows glyphs without permission.
+Private NT font profile: when local Fixedsys exists, normal wm startup uses it for UI and terminal unless explicitly overridden. font.ui accepts fixedsys, terminal or bunix. --defaults always retains the public baseline. Local NT Terminal replaces the boot console bitmap in its 8x16 VGA cell.
+
+MXW1 wallpapers use up to 224 adaptive colors, compressed within the 128 KiB file limit. Legacy P6 remains supported. cursor.scale = 1 or 2; normal high-resolution sessions default to 2. tools/wallpaper.py emits MXW1 by default; --ppm requests legacy P6.
+
+font.terminal.scale = auto|1|2|3 selects integer glyph magnification independently of UI scale. In 1080p, imported NT fonts default to 2x when UI scale is 1.

@@ -74,7 +74,8 @@ $(filter-out build/bin/mcc build/bin/wm build/bin/ed build/bin/check build/bin/i
 build/glyph.o: font/bunix.hex Makefile | build
 	python3 -c "from pathlib import Path; Path('build/font').write_bytes(bytes.fromhex(Path('$<').read_text()))"
 	$(LD) -m elf_i386 -r -b binary build/font -o $@
-build/consolefont.o: font/courier.hex Makefile | build
+CONSOLE_HEX = $(if $(wildcard local/nt-console.hex),local/nt-console.hex,font/courier.hex)
+build/consolefont.o: $(CONSOLE_HEX) Makefile | build
 	python3 -c "from pathlib import Path; Path('build/consolefont').write_bytes(bytes.fromhex(Path('$<').read_text()))"
 	$(LD) -m elf_i386 -r -b binary build/consolefont -o $@
 dist/minixel.img: | dist
@@ -98,5 +99,5 @@ build/extra-%.o: user/extra.c user/u.h abi.h | build
 $(EXTRABINS): build/bin/%: build/extra-%.o build/u-rt.o build/crt.o user/link.ld | build/bin
 	$(LD) -m elf_i386 -z max-page-size=16 --gc-sections -s -T user/link.ld $(filter %.o,$^) -o $@
 
-build/bin/wm: build/u-wm.o build/u-rt.o build/crt.o build/glyph.o user/link.ld | build/bin
+build/bin/wm: build/u-wm.o build/u-rt.o build/crt.o build/glyph.o build/consolefont.o user/link.ld | build/bin
 	$(LD) -m elf_i386 -z max-page-size=16 --gc-sections -s -T user/link.ld $(filter %.o,$^) -o $@

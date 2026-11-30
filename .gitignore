@@ -4,3 +4,8 @@ build.log
 workboot
 __pycache__/
 local/
+/root/usr/share/fonts/terminal.mxf
+/root/usr/share/fonts/fixedsys.mxf
+/root/usr/share/custom-wallpaper.ppm
+/root/usr/share/rice-wallpaper.ppm
+/local/nt-console.hex
