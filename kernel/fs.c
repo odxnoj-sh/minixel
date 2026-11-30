@@ -22,7 +22,7 @@ static struct file files[NOPEN];
 static int procroot, cons;
 const char *knames[] =
     { "version", "arch", "hostname", "boot", "cpu", "uptime", "memory", "frames", "scheduler",
-"interrupts", "syscalls", "devices", "files", "trace", "tracectl", "storage", "limits", "network", "identity", "tracesummary","rtc","power","heap",0 };
+"interrupts", "syscalls", "devices", "files", "trace", "tracectl", "storage", "limits", "", "identity", "tracesummary","rtc","power","heap",0 };
 const char *pnames[] = { "status", "stat", "maps", "fd", "cmdline", 0 };
 
 static int entry(int dir, const char *s)
@@ -185,6 +185,7 @@ void fsinit(void)
 	if (hasmouse && create(dev,"mouse",DEV,0400,7,0) < 0)
 		panic("mouse device creation");
 	for (int i = 0; knames[i]; i++)
+        if (*knames[i])
 		if (create(kern, knames[i], INFO, (i == 14 || i==21) ? 0600 : 0400, i, 0) < 0)
 			panic("kernel information file creation");
 	nodes[dev].mode = nodes[kern].mode = nodes[procroot].mode = 0555;
@@ -260,7 +261,6 @@ static int opened(int node, int flags)
 			*f = (struct file) {.refs = 1,.node = node,.flags = flags };
 			struct inode *n = nodes + node;
 			if(n->type==DEV&&n->aux==6&&displayopen()<0){f->refs=0;return -1;}
-			if(n->type==NET){f->slot=netopen(n->aux);if(f->slot==-1){f->refs=0;return -1;}}
 			if (n->type == INFO && (flags & 3) != WR) {
 				f->snap = (void *)page();
 				if (!f->snap) {
@@ -287,7 +287,6 @@ static void shut(struct proc *p, int fd)
 		if (f->snap)
 			release(f->snap);
 		if(nodes[f->node].type==DEV&&nodes[f->node].aux==6)displayclose();
-		if(nodes[f->node].type==NET)netclose(f->slot);
 		nodes[f->node].refs--;
 		collect(f->node);
 	}
@@ -387,12 +386,6 @@ static int transfer(struct file *f, int wr, char *d, uint size)
 		return -1;
 	if (!size)
 		return 0;
-	if(n->type==NET){
- int id=n->aux;if(id>=NEND&&(id-NEND)%NFIELDS==NDATA)return netio(id,f->slot,wr,d,size,&f->pos);
- if(wr){int result=netio(id,f->slot,wr,d,size,&f->pos);if(result>=0){if(f->snap)release(f->snap);f->snap=0;f->pos=0;}return result;}
- if(!f->snap){f->snap=(void*)page();if(!f->snap)return -1;int off=0;f->size=netio(id,f->slot,0,f->snap,PAGE,&off);if(f->size<0){release(f->snap);f->snap=0;return -1;}}
- uint remain=f->size-f->pos;if(size>remain)size=remain;memcpy(d,f->snap+f->pos,size);f->pos+=size;return size;
- }
 	if (n->type == FIFO) {
 		int peers = 0;
 		for (int i = 0; i < NOPEN; i++)
@@ -630,9 +623,10 @@ int fsop(int op, uint a, uint b, uint c)
 		return -1;
 	i = lookup(path);
 	if (op == OPEN) {
-		if ((b & ~31) || (b & 3) == 3 || ((b & (TRUNC | APPEND)) && !(b & 3)))
+		if ((b & ~63) || (b & 3) == 3 || ((b & (TRUNC | APPEND)) && !(b & 3)))
 			return -1;
 		int newfile=0;
+		if ((b & EXCL) && (!(b & CREATE) || i >= 0)) return -1;
 		if (i < 0 && (b & CREATE)) {
 			d = walk(path, 1, last);
 			if (d < 1 || !(nodes[d].mode & 0200))
@@ -681,6 +675,35 @@ int fsop(int op, uint a, uint b, uint c)
 		n->mode = b;
 		return 0;
 	}
+	if (op == RENAME) {
+        char src[32], dst[32];
+        int from=walk(path,1,src);
+        if (from<1 || !(nodes[from].mode&0200) ||
+            (e=entry(from,src))<0 || names[e].ino!=i ||
+            (n->type!=REG && n->type!=DIR) || ustr(b,other,PATH)<0)
+            return -1;
+        int to=walk(other,1,dst);
+        if(to<1 || !(nodes[to].mode&0200) || !*dst || eq(dst,".") || eq(dst,".."))return -1;
+        if(n->type==DIR){
+            if(from==1)return -1; /* preserve top-level system directories */
+            for(int p=to, steps=0;;){
+                if(p==i || p<1 || steps++>=NN)return -1;
+                if(p==1)break;
+                p=parent(p);
+            }
+        }
+        int old=entry(to,dst);
+        if(old==e || (old>=0 && names[old].ino==i))return 0;
+        if(old>=0){
+            int v=names[old].ino;
+            /* Directory replacement is deliberately not supported yet. */
+            if(n->type!=REG || nodes[v].type!=REG || !(nodes[v].mode&0200))return -1;
+            detach(old);
+        }
+        names[e].dir=to;
+        copy(names[e].name,dst,sizeof(names[e].name));
+        return 0;
+    }
 	if (op == LINK) {
 		if (n->type != REG || ustr(b, other, PATH) < 0)
 			return -1;
@@ -823,25 +846,4 @@ void storedevice(void)
 {
 	if (mounted && create(lookup("/dev"), "storectl", DEV, 0200, 5, 0) < 0)
 		panic("storage device");
-}
-static int protocols[3],connectiondirs[NETSLOTS];
-static const char*endpointnames[]={"ctl","data","local","remote","status"};
-int netdir(int slot,int kind,int opening){
- if(slot<0||slot>=NETSLOTS||kind<NTCP||kind>NICMP)return -1;
- int parent=protocols[kind-NTCP];char label[2]={(char)('0'+slot),0};
- if(opening){int dir=create(parent,label,DIR,0555,0,0);if(dir<0)return -1;connectiondirs[slot]=dir;
- for(int j=0;j<NFIELDS;j++)if(create(dir,endpointnames[j],NET,j<2?0600:0400,NEND+slot*NFIELDS+j,0)<0){netdir(slot,kind,0);return -1;}
- return 0;}
- for(int e=0;e<ND;e++)if(names[e].ino&&names[e].dir==connectiondirs[slot])detach(e);
- int e=entry(parent,label);if(e>=0)detach(e);connectiondirs[slot]=0;return 0;
-}
-void networkfiles(void){
- if(!ethernet)return;
- int root=add("/net",DIR,0555,0),eth=create(root,"ether0",DIR,0555,0,0);
- const char*names[]={"addr","status","stats","ip","route","dns"};
- for(int i=0;i<6;i++)create(i<3?eth:root,names[i],NET,i<3?0400:0600,NADDR+i,0);
- create(eth,"type",NET,0400,NTYPE,0);
- for(int i=3;i<6;i++)create(eth,names[i],NET,0600,NADDR+i,0);
- const char*proto[]={"tcp","udp","icmp"};
- for(int i=0;i<3;i++){protocols[i]=create(root,proto[i],DIR,0555,0,0);create(protocols[i],"clone",NET,0400,NTCP+i,0);}
 }

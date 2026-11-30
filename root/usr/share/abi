@@ -56,7 +56,7 @@ or 143 for kill. A null wait status pointer discards the code.
 Sbrk maps or releases whole pages on boundary crossings. Regrown partial
 heap pages are zeroed. Failed growth
 rolls back any partially allocated pages. The native runtime provides
-malloc, calloc, realloc and free. File type 6 denotes a network entry.
+malloc, calloc, realloc and free. File type 6 is retired.
 25 ready     fd, direction           instantaneous descriptor readiness
 /dev/fb opens in 640x480, 8-bit indexed mode. An eight-byte write
 (struct fbmode: uint width, uint height, little-endian) selects a mode:
@@ -79,7 +79,7 @@ Sleep(ticks,1) wakes on I/O or the timeout; Sleep(ticks,0) is unchanged.
 
 /dev/kbd bytes 144..147 denote Super+Up/Down/Left/Right in graphics mode.
 
-/dev/kbd byte 148 denotes Super+S (WM settings) in graphics mode.
+Key byte 148 is reserved.
 Palette indices 9..15 provide the WM stock wallpaper colors.
 
 The kernel preserves DS, ES, FS, GS and x87 state, and SSE state on FXSR
@@ -87,3 +87,9 @@ processors, across context switches. AVX/XSAVE is not an enabled ABI.
 The ticks field is a wrapping uint32 counter; seconds is independently
 accumulated from delivered PIT interrupts. It is not a wall-clock source.
 The panic command is enabled only in PANIC_TEST=1 builds.
+RENAME follows READY; OPEN flag EXCL=32 requires CREATE and fails if the path exists.
+
+A 772-byte fbpalette write starts with uint magic 0x50414c31 followed
+by 256 RGB triples (8 bits per channel). VGA DAC quantizes to RGB666.
+Returns 772 on success, -1 on invalid magic. Text palette is restored
+on final display close.

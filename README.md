@@ -23,11 +23,9 @@ Only sync commits /home. Other directories live in RAM. make run keeps
 its working disk in local/home.img across builds. Never supply a host
 block device. The test suite creates temporary images inside build.
 
-The local source archive includes the exact local mascot when present.
-Public redistribution permission for the artwork has not been established.
-The repository ignores root/usr/share/misc/mascot. Omit this file from
-public packages pending permission. A build without it supports text-only
-fetch. The WM uses the Bunix 5x7 bitmap supplied by Kanan. See
+The fetch mascot is included with redistribution permission confirmed
+by the maintainer. A small fallback is available if the file is missing.
+The WM uses the Bunix 5x7 bitmap supplied by Kanan. See
 font/BUNIX-NOTICE. The text console uses the Courier bitmap; its license
 notice is retained.
 The host build packs them into VGA plane data. tools/raster.py recreates
@@ -36,12 +34,8 @@ the rows from a supplied Courier10PitchBT-Roman PFB using Ghostscript.
 The BIOS CD loader, kernel, filesystem, C runtime and commands are built
 from the sources here. No GRUB installation or external ISO tool is needed.
 
-Release 0.2 includes a native RTL8139 driver and a freestanding lwIP
-2.2.1 port. Protocol sources and their BSD license are in vendor/lwip.
-With a QEMU RTL8139, run dhclient before network commands. The source
-archive includes the selected protocol code and required headers.
-Add -nic none for an isolated guest, or use
--netdev user,id=lan -device rtl8139,netdev=lan for wired networking.
+Networking is intentionally removed in this development revision.
+Run the guest with -nic none.
 shutdown halts the CPU. reboot resets the QEMU PC. Neither commits /home.
 
 Run wm at the text prompt with QEMU standard VGA and a PS/2 mouse. The
@@ -79,3 +73,10 @@ On a Wayland host with SDL support, the following is a useful test setup:
 
 ![MINIXEL](images/06.png)
 
+
+Development cleanup: wm uses /etc/wm.conf and /home/.wmrc instead of a settings panel.
+Network drivers and commands are deferred. See man wm, man cp, man mv, man rm.
+
+WM configuration supports solid RGB colors, P6 PPM wallpapers and a custom palette.
+See man wm and tools/wallpaper.py. Native ed and mcc 0.2 have host tests:
+python3 tools/editorcompilertest.py.

@@ -1,4 +1,4 @@
-wm [-r resolution] [-s auto|1|2|3] [-b] [-w NAME] [-a msh|orbit|beacon]
+wm [-r resolution] [-s auto|1|2|3] [-b] [-w NAME|#RRGGBB|/path.ppm] [-a msh|orbit|beacon]
 wm -h
 Select an 8-bit indexed Bochs/QEMU VGA mode at startup. Available modes:
 640x480 (default), 1024x768, 1280x720, 1920x1080.
@@ -27,11 +27,21 @@ Damage updates redraw only affected tiles and cursor rectangles. Page flips
 are nonblocking; physical-display vertical sync is not guaranteed.
 Use -b to force the banked driver for troubleshooting.
 
-Super+S or right-click > settings opens the modal settings panel.
-Choose one of eight solid wallpapers (keys 1-8), G changes gap size,
-R changes the master ratio. Enter or Escape closes the panel.
-Settings are session-only; -w NAME selects the initial wallpaper.
-Names: black graphite slate navy teal forest wine sand.
+Configuration: /etc/wm.conf (defaults), /home/.wmrc (overrides).
+Keys: resolution, scale, wallpaper, gap (0-10), master (40-70).
+One key = value per line; a leading # or whitespace-separated trailing
+# starts a comment. Color values can start with #. CLI overrides config.
+Wallpaper: black graphite slate navy teal forest wine sand, #RRGGBB,
+or an absolute path to a P6 PPM file (no spaces in path). P6 maxval 255,
+maximum 320 pixels per side and 43200 total; use LF after maxval.
+Images are quantized to a 216-color RGB cube and stretched using nearest
+neighbor; the terminal palette is separate. tools/wallpaper.py converts
+PNG/JPEG on the host (optional Pillow dependency). Place the resulting
+file under root/ and rebuild, or load a file already inside the guest.
+Palette keys: color.background, color.text, color.active, color.inactive,
+color.border, color.focus. Values are #RRGGBB; VGA DAC uses six bits
+per channel. The mouse remains black and white.
+Restart wm to apply changes; sync persists /home when a disk is mounted.
 
 Super+T toggles floating for the focused window only. Its tile slot is
 reserved: all other tile rectangles remain unchanged. Restore returns the
@@ -44,8 +54,7 @@ Super+left mouse drag moves either type of window; release over another
 tile swaps the two tiles. Super+right mouse drag resizes either type.
 Tiles cannot overlap other reserved slots. Floating windows may overlap.
 After manual geometry changes, new windows prefer empty space or split a
-large slot. If none fits, a new window opens floating. Settings G/R
-explicitly regenerate the layout; wallpaper changes never do so.
+large slot. If none fits, a new window opens floating. Configuration is read at startup.
 Minimize, maximize and restore remain available in either layout.
 
 Right-click > orbit opens a rotating software-projected wireframe cube.

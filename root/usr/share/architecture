@@ -91,15 +91,7 @@ the caller. trace -s reports per-session counts including overwritten
 events. trace -r prints the raw ring. Default trace prints register
 arguments in hexadecimal and returned values in decimal.
 
-On a QEMU PC with a bus-zero RTL8139, the kernel enables PCI bus mastering
-and provides /net. One timer service drains up to eight Ethernet frames
-per tick and advances lwIP timers. TCP and UDP are client interfaces.
-Receive buffers, connection slots and transmit descriptors are bounded.
-TCP uses lwIP acknowledgments, congestion control, retransmission timers
-and FIN handling. IPv4 fragmentation, TCP listen, TLS and IPv6 are
-disabled. The resolver handles IPv4 A records and ordered CNAME chains
-in a single UDP reply. It does not retry truncated DNS messages over TCP.
-See /usr/share/man/net. No USB host or tethering driver is installed.
+Networking is deferred; no network driver or protocol stack is linked.
 
 Panic output is independent of scheduler and allocator. It sends a bounded
 serial diagnostic first, restores VGA text mode if necessary, shows the

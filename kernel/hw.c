@@ -12,6 +12,13 @@ void *memcpy(void *s, const void *v, uint n)
  asm volatile("rep movsb":"+D"(d),"+S"(q),"+c"(tail)::"memory");return s;
 }
 
+int memcmp(const void *a, const void *b, uint n)
+{
+    const uchar *x=a, *y=b;
+    while(n--){if(*x!=*y)return *x-*y;x++;y++;}
+    return 0;
+}
+
 int len(const char *s)
 {
 	int n = 0;
@@ -396,7 +403,7 @@ static void keybyte(int k)
 		switch(normal[k]){
 		case '\n':code=KEY_WM_NEW;break;case 'q':code=KEY_WM_CLOSE;break;
 		case 'm':code=KEY_WM_MIN;break;case 'f':code=KEY_WM_MAX;break;
-		case 'j':code=KEY_WM_NEXT;break;case 'k':code=KEY_WM_PREV;break;case 's':code=KEY_WM_SETTINGS;break;case 't':code=KEY_WM_FLOAT;break;
+		case 'j':code=KEY_WM_NEXT;break;case 'k':code=KEY_WM_PREV;break;case 't':code=KEY_WM_FLOAT;break;
 		}
 		if(code&&!wmheld[k]){wmheld[k]=1;keypush(code);}
 		return;

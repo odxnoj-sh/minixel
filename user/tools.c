@@ -88,48 +88,102 @@ CMD(rmdir)
 	return r;
 }
 
+static int report(const char *cmd,const char *path)
+{
+    put(2,cmd);put(2,": ");put(2,path);put(2,": failed\n");return 1;
+}
+static int safeleaf(const char *p)
+{
+    int n=len(p);while(n && p[n-1]=='/')n--;
+    int end=n;while(n && p[n-1]!='/')n--;
+    return end>n && !(end-n==1&&p[n]=='.') &&
+        !(end-n==2&&p[n]=='.'&&p[n+1]=='.');
+}
+static int remove_tree(const char *arg,int recursive,int force)
+{
+    char path[192];struct stat st;
+    if(!safeleaf(arg)||copystr(path,sizeof(path),arg)<0)return 1;
+    int n=len(path);while(n&&path[n-1]=='/')path[--n]=0;
+    if(stat(path,&st)<0)return force?0:1;
+    if(st.type!=DIR)return S(UNLINK,path,0,0)<0;
+    if(!recursive || st.ino==1)return 1;
+    const int base=n;
+    for(;;){
+        int f=open(path,RD);if(f<0)return 1;
+        struct dirent d;int rc=readdir(f,&d);close(f);
+        if(rc<0)return 1;
+        if(rc>0){
+            int k=len(d.name);if(k<1||n+k+2>(int)sizeof(path))return 1;
+            path[n++]='/';for(int j=0;j<=k;j++)path[n+j]=d.name[j];n+=k;
+            if(stat(path,&st)<0)return 1;
+            if(st.type==DIR)continue;
+            if(S(UNLINK,path,0,0)<0)return 1;
+        }else{
+            if(S(RMDIR,path,0,0)<0)return 1;
+            if(n==base)return 0;
+        }
+        while(n>base&&path[n-1]!='/')n--;
+        if(n<=base)return 1;
+        path[--n]=0;
+    }
+}
 CMD(rm)
 {
-	int r = ac == 1;
-	for (int i = 1; i < ac; i++)
-		r |= S(UNLINK, av[i], 0, 0) < 0;
-	return r;
+    int recursive=0,force=0,i=1,r=0;
+    for(;i<ac&&av[i][0]=='-'&&av[i][1];i++){
+        if(eq(av[i],"--")){i++;break;}
+        for(char *p=av[i]+1;*p;p++){
+            if(*p=='r'||*p=='R')recursive=1;else if(*p=='f')force=1;
+            else return 2;
+        }
+    }
+    if(i==ac)return force?0:2;
+    for(;i<ac;i++)if(remove_tree(av[i],recursive,force))r=report("rm",av[i]);
+    return r;
 }
-
 CMD(ln)
 {
-	return ac != 3 || S(LINK, av[1], av[2], 0) < 0;
+    return ac != 3 || S(LINK,av[1],av[2],0)<0;
 }
-
+static int destination(char *out,const char *src,const char *dst)
+{
+    struct stat s;
+    if(stat(dst,&s)==0&&s.type==DIR){
+        int end=len(src);while(end&&src[end-1]=='/')end--;
+        int start=end;while(start&&src[start-1]!='/')start--;
+        char leaf[32];if(end==start||end-start>=32)return -1;
+        for(int i=start;i<end;i++)leaf[i-start]=src[i];leaf[end-start]=0;
+        return join(out,192,dst,leaf);
+    }
+    return copystr(out,192,dst);
+}
 CMD(mv)
 {
-	if (u_ln(ac, av))
-		return 1;
-	if (S(UNLINK, av[1], 0, 0) < 0) {
-		S(UNLINK, av[2], 0, 0);
-		return 1;
-	}
-	return 0;
+    char dst[192];
+    if(ac!=3)return 2;
+    if(destination(dst,av[1],av[2])<0||S(RENAME,av[1],dst,0)<0)return report("mv",av[1]);
+    return 0;
 }
-
 CMD(cp)
 {
-	struct stat a, b;
-	if (ac != 3 || stat(av[1], &a) < 0 || a.type != REG
-	    || (stat(av[2], &b) == 0 && a.ino == b.ino))
-		return 1;
-	int f = open(av[1], RD);
-	if (f < 0)
-		return 1;
-	int g = open(av[2], WR | CREATE | TRUNC);
-	if (g < 0) {
-		close(f);
-		return 1;
-	}
-	int rc = stream(f, g);
-	close(f);
-	close(g);
-	return rc;
+    char dst[192],tmp[192];struct stat a,b;
+    if(ac!=3)return 2;
+    if(stat(av[1],&a)<0||a.type!=REG||destination(dst,av[1],av[2])<0)
+        return report("cp",av[1]);
+    int exists=stat(dst,&b)==0;
+    if(exists&&(b.type!=REG||a.ino==b.ino||!(b.mode&0200)))return report("cp",dst);
+    /* Copy to a unique sibling first; retain old destination on ENOSPC. */
+    int n=len(dst);while(n&&dst[n-1]!='/')n--;
+    if(n+20>=(int)sizeof(tmp))return report("cp",dst);
+    for(int i=0;i<n;i++)tmp[i]=dst[i];
+    const char *prefix=".cp-";while(*prefix)tmp[n++]=*prefix++;
+    uint pid=(uint)S(GETPID,0,0,0);
+    for(int i=7;i>=0;i--)tmp[n++]= "0123456789abcdef"[(pid>>(i*4))&15];tmp[n]=0;
+    int f=open(av[1],RD);if(f<0)return report("cp",av[1]);
+    int g=open(tmp,WR|CREATE|EXCL);if(g<0){close(f);return report("cp",tmp);}
+    int rc=stream(f,g);close(f);close(g);
+    if(!rc && S(CHMOD,tmp,(exists?b.mode:a.mode)&0777,0)==0 && S(RENAME,tmp,dst,0)==0)return 0;
+    S(UNLINK,tmp,0,0);return report("cp",dst);
 }
 
 CMD(touch)
@@ -961,7 +1015,9 @@ CMD(fetch)
 		return 2;
 	if (only) {
 		int f = open("/usr/share/misc/mascot", RD);
-		return f < 0 ? 0 : stream(f, 1);
+		if(f<0)f=open("/usr/share/misc/mascot-default",RD);
+        if(f<0)return 1;
+        int rc=stream(f,1);close(f);return rc;
 	}
 	char host[64], vers[64], arch[32], cpu[128], up[96], mem[256], os[64];
 	char *v[] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -999,8 +1055,8 @@ CMD(fetch)
 	}
 	char art[2048];
 	int width = 0;
-	if (no || get("/usr/share/misc/mascot", art, sizeof(art)) < 0)
-		art[0] = 0;
+	if (no || (get("/usr/share/misc/mascot",art,sizeof(art))<=0 &&
+               get("/usr/share/misc/mascot-default",art,sizeof(art))<=0))art[0]=0;
 	for (char *p = art; *p;) {
 		int n = 0;
 		while (*p && *p != '\n')

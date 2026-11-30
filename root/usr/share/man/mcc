@@ -1,24 +1,24 @@
 mcc source.c [-o output]
 mcc --version
 
-Native experimental compiler for a small C subset. Generates a static
+Native experimental compiler for a bounded C subset. Generates a static
 MINIXEL ELF32 i386 executable directly, without assembler or linker.
 Default output: a.out. Output must not already exist.
 
-Supported: decimal int constants, int locals and parameters, assignment,
-+ - * / %, comparisons, && || !, if/else, while, return, nested blocks,
-comments, int main(void), calls to previously defined int functions and
-recursion. Declare locals at the start of each function. No prototypes.
-Built-in puts("literal") writes a line; putchar(integer) writes one byte.
-String escapes: backslash, double quote, n, r, t. No standard headers,
-preprocessor, pointers, arrays, globals, structs, floats, for or printf.
+Supported: decimal and hexadecimal signed-range integer constants,
+character literals, int locals and parameters, fixed-size local int
+arrays, indexed assignment and access, + - * / %, comparisons,
+& | ^ ~, && || !, if/else, while, for, break, continue, return, nested
+blocks, comments, int main(void), calls to previously defined int
+functions and recursion. Declare locals at the start of each function.
+Array lengths must be positive integer literals; no array initializers.
+For accepts expression clauses (not declarations). Use i=i+1, not i++.
+Built-in puts("literal") writes a line; putchar(integer) writes a byte.
+No preprocessor, pointers, array parameters, globals, structs, floats,
+prototypes, separate compilation, standard headers or printf.
 Source limit 8192 bytes; image limit 16384 bytes; 32 functions;
-32 locals and parameters combined per function; 8 parameters per function.
-Expression/statement nesting is bounded. Uninitialized locals and signed
-integer overflow are not diagnosed. Division by zero can fault at runtime.
-Output uses the MINIXEL syscall ABI, not the Linux syscall ABI.
-
-Example:
-  echo 'int main(void){puts("hello");return 0;}' > /tmp/hello.c
-  mcc /tmp/hello.c -o /tmp/hello
-  /tmp/hello
+32 locals and parameters combined per function; 8 parameters per function;
+1024 int slots per function, 16 nested loops, 64 breaks per loop.
+Uninitialized locals, out-of-bounds indexing and integer overflow are
+not diagnosed. Division by zero and stack exhaustion can fault at runtime.
+Output uses MINIXEL syscall ABI, not Linux syscall ABI.

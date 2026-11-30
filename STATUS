@@ -53,3 +53,7 @@ text, networking and persistence; the acceptance suite has 22 groups.
 System-wide stabilization.
 29 QEMU acceptance groups passed.
 Manual kernel panic verified under KVM.
+
+Development cleanup (not a release)
+Networking removed; config-based WM, bounded rm and rename-based mv/cp.
+Guest validation pending.

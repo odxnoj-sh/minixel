@@ -1,5 +1,5 @@
 #include "u.h"
-static int W=640,H=480,scale=1,COLS=106;
+static int W=640,H=480,scale=0,COLS=106;
 #define U(n) ((n)*scale)
 #define BAR U(16)
 #define TBAR U(12)
@@ -7,9 +7,7 @@ static int W=640,H=480,scale=1,COLS=106;
 #define CW U(6)
 #define CH U(10)
 #define MENU_W U(122)
-#define MENU_H U(79)
-#define SETTINGS_W U(222)
-#define SETTINGS_H U(142)
+#define MENU_H U(63)
 #define WINDOWS 4
 #define HISTORY 64
 #define KEYQ 128
@@ -39,7 +37,7 @@ struct window {
 static struct window windows[WINDOWS];
 static int order[WINDOWS],count,focus=-1,mx,my,buttons,zoom=-1;
 static int menu,menux,menuy,dirty=1,running=1,failed;
-static int settings,wallpaper,gap=2,ratio=55;
+static int wallpaper,gap=2,ratio=55;
 static int weights[3]={1000,1000,1000};
 static int layoutlocked,phase;
 static uint lasttick;
@@ -50,8 +48,87 @@ static void canceldrag(void){drag=-1;dragdx=dragdy=0;}
 
 static const char *wallnames[]={"black","graphite","slate","navy","teal","forest","wine","sand"};
 static int wallcolor(void){return wallpaper?8+wallpaper:BLACK;}
-static int sx(void){return (W-SETTINGS_W)/2;}
-static int sy(void){return (H-SETTINGS_H)/2;}
+static char wallpath[192];
+static uchar *wallimage;
+static int wallw,wallh;
+static ushort wallx[1920];
+static struct fbpalette palette={FB_PALETTE_MAGIC,{
+ {0,0,0},{208,208,208},{136,136,136},{80,80,80},
+ {168,168,168},{48,48,48},{0,0,0},{255,255,255},
+ {0,0,0},{36,36,36},{48,60,72},{16,28,56},
+ {16,56,56},{24,48,32},{64,24,36},{100,88,68}
+}};
+static int palettechanged;
+static int hex(int c){
+ if(c>='0'&&c<='9')return c-'0';
+ if(c>='a'&&c<='f')return c-'a'+10;
+ if(c>='A'&&c<='F')return c-'A'+10;
+ return -1;
+}
+static int rgb(const char *s,uchar *out){
+ if(*s=='#')s++;
+ if(len(s)!=6)return -1;
+ uchar v[3];
+ for(int j=0;j<3;j++){int a=hex(s[2*j]),b=hex(s[2*j+1]);if(a<0||b<0)return -1;v[j]=a*16+b;}
+ for(int j=0;j<3;j++)out[j]=v[j];
+ palettechanged=1;return 0;
+}
+static int setwall(const char *s){
+ if(*s=='/'){
+  if(len(s)>=(int)sizeof(wallpath))return -1;
+  for(int i=0;(wallpath[i]=s[i]);i++);
+  return 0;
+ }
+ if(*s=='#'||len(s)==6){
+  if(rgb(s,palette.rgb[16])==0){wallpaper=8;wallpath[0]=0;return 0;}
+ }
+ for(int i=0;i<8;i++)if(eq(s,wallnames[i])){wallpaper=i;wallpath[0]=0;return 0;}
+ return -1;
+}
+static int pnmspace(int c){return c==' '||c=='\t'||c=='\n'||c=='\r';}
+/* Bounded P6 reader: comments and whitespace before tokens, one LF/space separator after
+ * maxval, and no trailing raster bytes. */
+static int ppmword(int fd,char *s,int cap){
+ char c;int n=0;
+ for(;;){if(read(fd,&c,1)!=1)return -1;
+  if(c=='#'){do{if(read(fd,&c,1)!=1)return -1;}while(c!='\n');continue;}
+  if(!pnmspace(c))break;
+ }
+ do{if(n==cap-1)return -1;s[n++]=c;if(read(fd,&c,1)!=1)return -1;}while(!pnmspace(c));
+ s[n]=0;return (uchar)c;
+}
+static int loadwall(void){
+ if(!wallpath[0])return 0;
+ struct stat st;if(stat(wallpath,&st)<0||st.type!=REG||st.size>131072)return -1;
+ int f=open(wallpath,RD);if(f<0)return -1;
+ char s[16];int sep;uchar row[960];
+ if(ppmword(f,s,sizeof(s))<0||!eq(s,"P6"))goto bad;
+ if(ppmword(f,s,sizeof(s))<0)goto bad;
+ wallw=integer(s);
+ if(ppmword(f,s,sizeof(s))<0)goto bad;
+ wallh=integer(s);
+ if(wallw<1||wallw>320||wallh<1||wallh>320||wallw*wallh>43200)goto bad;
+ sep=ppmword(f,s,sizeof(s));if(sep<0||!eq(s,"255"))goto bad;
+ /* Canonical P6 uses LF. Refuse CR rather than consuming a real pixel. */
+ if(sep=='\r')goto bad;
+ wallimage=sbrk(wallw*wallh);if(wallimage==(void*)-1){wallimage=0;goto bad;}
+ for(int y=0;y<wallh;y++){
+  int n=0,r;while(n<3*wallw&&(r=read(f,row+n,3*wallw-n))>0)n+=r;
+  if(n!=3*wallw)goto bad;
+  for(int x=0;x<wallw;x++){
+   uchar *p=row+x*3;int a=(p[0]*5+127)/255,b=(p[1]*5+127)/255,c=(p[2]*5+127)/255;
+   wallimage[y*wallw+x]=32+a*36+b*6+c;
+  }
+ }
+ if(read(f,row,1)!=0)goto bad;
+ close(f);
+ for(int i=0;i<W;i++)wallx[i]=i*wallw/W;
+ for(int a=0;a<6;a++)for(int b=0;b<6;b++)for(int c=0;c<6;c++){
+  uchar *p=palette.rgb[32+a*36+b*6+c];p[0]=a*51;p[1]=b*51;p[2]=c*51;
+ }
+ palettechanged=1;return 0;
+ bad:close(f);if(wallimage){sbrk(-wallw*wallh);wallimage=0;}return -1;
+}
 static uint changed,fullwindow;static int pointerdirty,banked;
 static int savedx,savedy,savedw,savedh,savedcursor;
 static uchar under[8*12];
@@ -79,6 +156,15 @@ static void fill(int x,int y,int w,int h,int color){
  for(;y<bottom;y++){
   uchar *dst=pixels+y*W+left;uint n=right-left;
   asm volatile("cld;rep stosb":"+D"(dst),"+c"(n):"a"(color):"memory");
+ }
+}
+static void background(int x,int y,int w,int h){
+ if(!wallimage){fill(x,y,w,h,!wallpaper&&palettechanged?8:wallcolor());return;}
+ int left=clamp(x,0,W),right=clamp(x+w,0,W),top=clamp(y,0,H-BAR),bottom=clamp(y+h,0,H-BAR);
+ if(clipon){if(left<cl)left=cl;if(right>cr)right=cr;if(top<ct)top=ct;if(bottom>cb)bottom=cb;}
+ for(int j=top;j<bottom;j++){
+  uchar *d=pixels+j*W;const uchar *row=wallimage+(j*wallh/(H-BAR))*wallw;
+  for(int i=left;i<right;i++)d[i]=row[wallx[i]];
  }
 }
 static void outline(int x,int y,int w,int h,int color){
@@ -346,7 +432,7 @@ static void cursor(void){
   "    WW",0};
  for(int j=0;shape[j];j++)for(int i=0;shape[j][i];i++){
   if(mx+i<W&&my+j<H){if(shape[j][i]=='W')pixels[(my+j)*W+mx+i]=WHITE;
-  else if(shape[j][i]=='K')pixels[(my+j)*W+mx+i]=BLACK;}
+  else if(shape[j][i]=='K')pixels[(my+j)*W+mx+i]=palettechanged?6:BLACK;}
  }
 }
 static void damage(int x,int y,int w,int h){
@@ -387,39 +473,18 @@ static void savecursor(void){
  for(int j=0;j<savedh;j++)for(int i=0;i<savedw;i++)under[j*savedw+i]=pixels[(my+j)*W+mx+i];
  savedcursor=1;cursor();damage(savedx,savedy,savedw,savedh);
 }
-static void panel(void){
- int x=sx(),y=sy();
- fill(x,y,SETTINGS_W,SETTINGS_H,BLACK);outline(x,y,SETTINGS_W,SETTINGS_H,FOCUS_BORDER);
- fill(x+1,y+1,SETTINGS_W-2,TBAR-1,TITLE_ACTIVE);text(x+U(4),y+U(3),"wm settings",BLACK);
- control(x+SETTINGS_W-U(14),y+U(2),2,BLACK);
- text(x+U(6),y+U(17),"wallpaper (1-8)",TEXT);
- for(int i=0;i<8;i++){
-  int px=x+U(6+(i%4)*53),py=y+U(29+(i/4)*32);
-  fill(px,py,U(48),U(17),i?8+i:BLACK);
-  outline(px,py,U(48),U(17),wallpaper==i?WHITE:BORDER);
-  text(px,py+U(20),wallnames[i],TEXT);
- }
- char g[]={ 'g','a','p',':',' ', '0'+gap/10,'0'+gap%10,0};
- char r[]={ 'm','a','s','t','e','r',':',' ','0'+ratio/10,'0'+ratio%10,'%',0};
- outline(x+U(6),y+U(97),U(99),U(14),BORDER);text(x+U(10),y+U(100),g,TEXT);
- outline(x+U(112),y+U(97),U(104),U(14),BORDER);text(x+U(116),y+U(100),r,TEXT);
- text(x+U(6),y+U(117),"G: gap  R: master ratio",TEXT);
- text(x+U(6),y+U(130),"Enter/Esc: close",TEXT);
-}
 static void overlay(void){
  if(menu){fill(menux,menuy,MENU_W,MENU_H,BLACK);outline(menux,menuy,MENU_W,MENU_H,BORDER);
   text(menux+U(5),menuy+U(4),"new msh",TEXT);fill(menux+1,menuy+U(15),MENU_W-2,1,BORDER);
   text(menux+U(5),menuy+U(20),"console",TEXT);fill(menux+1,menuy+U(31),MENU_W-2,1,BORDER);
-  text(menux+U(5),menuy+U(36),"settings",TEXT);fill(menux+1,menuy+U(47),MENU_W-2,1,BORDER);
-  text(menux+U(5),menuy+U(52),"orbit",TEXT);fill(menux+1,menuy+U(63),MENU_W-2,1,BORDER);
-  text(menux+U(5),menuy+U(68),"beacon",TEXT);}
- if(settings)panel();
+  text(menux+U(5),menuy+U(36),"orbit",TEXT);fill(menux+1,menuy+U(47),MENU_W-2,1,BORDER);
+  text(menux+U(5),menuy+U(52),"beacon",TEXT);}
 }
 static void draw(int fb){
  update.count=0;update.pixels=(uint)pixels;
  if(dirty){
   savedcursor=0;
- fill(0,0,W,H-BAR,wallcolor());fill(0,H-BAR,W,BAR,BLACK);
+ background(0,0,W,H-BAR);fill(0,H-BAR,W,BAR,BLACK);
  tile();
  int ids[WINDOWS],n=paintorder(ids);for(int z=0;z<n;z++){int i=ids[z];if(zoom<0||zoom==i)frame(i);}
  for(int i=0;i<WINDOWS;i++)if(windows[i].pid&&windows[i].hidden){
@@ -436,7 +501,7 @@ static void draw(int fb){
   if(region){
    fullwindow|=changed;
    cl=clamp(rl,0,W);ct=clamp(rt,0,H-BAR);cr=clamp(rr,0,W);cb=clamp(rb,0,H-BAR);
-   clipon=1;fill(cl,ct,cr-cl,cb-ct,wallcolor());
+   clipon=1;background(cl,ct,cr-cl,cb-ct);
    int ids[WINDOWS],n=paintorder(ids);
    for(int z=0;z<n;z++){int i=ids[z];struct window*q=windows+i;
     if((zoom<0||zoom==i)&&q->x<cr&&q->x+q->w>cl&&q->y<cb&&q->y+q->h>ct)frame(i);
@@ -457,7 +522,7 @@ static void draw(int fb){
    if(!(changed&(1u<<i))&&!above)continue;
    if(above||(fullwindow&(1u<<i))||!redrawline(i)){frame(i);damage(q->x,q->y,q->w,q->h);}
   }
-  if(changed&&(menu||settings)){overlay();if(menu)damage(menux,menuy,MENU_W,MENU_H);if(settings)damage(sx(),sy(),SETTINGS_W,SETTINGS_H);}
+  if(changed&&menu){overlay();damage(menux,menuy,MENU_W,MENU_H);}
   savecursor();
  }
  if(update.count&&write(fb,&update,sizeof(update))!=sizeof(update)){running=0;failed=1;notice="wm: frame write failed";}
@@ -551,32 +616,11 @@ static void flush(struct window*q){
  }
 }
 static void togglemax(int i){canceldrag();zoom=zoom==i?-1:i;tile();dirty=1;}
-static void showsettings(int on){canceldrag();settings=on;menu=0;dirty=1;}
-static void setgap(void){gap=gap==2?6:gap==6?10:2;resettiles();dirty=1;}
-static void setratio(void){ratio=ratio==55?65:ratio==65?50:55;resettiles();dirty=1;}
-static int settingkey(int k){
- if(!settings)return 0;
- if(k==27||k=='\n'||k==KEY_WM_SETTINGS){showsettings(0);return 1;}
- if(k>='1'&&k<='8'){wallpaper=k-'1';dirty=1;}
- if(k=='g'||k=='G')setgap();
- if(k=='r'||k=='R')setratio();
- return 1;
-}
-static void settingsclick(void){
-  int x=mx-sx(),y=my-sy();
-  if(x>=SETTINGS_W-U(14)&&x<SETTINGS_W-U(4)&&y>=U(2)&&y<U(11)){showsettings(0);return;}
-  for(int i=0;i<8;i++){
-   int px=U(6+(i%4)*53),py=U(29+(i/4)*32);
-   if(x>=px&&x<px+U(48)&&y>=py&&y<py+U(28)){wallpaper=i;dirty=1;return;}
-  }
-  if(y>=U(97)&&y<U(111)){if(x>=U(6)&&x<U(105))setgap();else if(x>=U(112)&&x<U(216))setratio();}
-}
 static void click(void){
- if(settings){settingsclick();return;}
  if(menu){
   int inside=mx>=menux&&mx<menux+MENU_W&&my>=menuy&&my<menuy+MENU_H;
   menu=0;dirty=1;
-  if(inside){if(my<menuy+U(15))newterm();else if(my<menuy+U(31))running=0;else if(my<menuy+U(47))showsettings(1);else if(my<menuy+U(63))newtool(1);else newtool(2);return;}
+  if(inside){if(my<menuy+U(15))newterm();else if(my<menuy+U(31))running=0;else if(my<menuy+U(47))newtool(1);else newtool(2);return;}
  }
  for(int i=0;i<WINDOWS;i++)if(windows[i].pid&&windows[i].hidden&&my>=H-BAR&&my<H&&mx>=U(4)+i*tabwidth()&&mx<U(4)+i*tabwidth()+tabwidth()-U(4)){selectwin(i);return;}
  int ids[WINDOWS],n=paintorder(ids);for(int z=n-1;z>=0;z--){int i=ids[z];
@@ -618,10 +662,10 @@ static void mouse(struct mouse_event e){
    }else if(dx||dy)resizewin(0,dx,dy);
   }
   if(!(now&held)){if(dragmode==1&&!q->floating)swaptiles(drag,hitwindow());canceldrag();}
- }else if((e.buttons&MOUSE_SUPER)&&pressed&&!settings&&!menu&&zoom<0){
+ }else if((e.buttons&MOUSE_SUPER)&&pressed&&!menu&&zoom<0){
   int i=hitwindow();if(i>=0&&(pressed&3)){selectwin(i);drag=i;dragmode=pressed&1?1:2;dragx=mx;dragy=my;dragdx=dragdy=0;}
  }else{
-  if(pressed&2){if(settings)showsettings(0);else{dirty=1;menu=!menu;menux=clamp(mx,0,W-MENU_W);menuy=clamp(my,0,H-MENU_H);}}
+  if(pressed&2){dirty=1;menu=!menu;menux=clamp(mx,0,W-MENU_W);menuy=clamp(my,0,H-MENU_H);}
   if(pressed&1)click();
  }
  buttons=now;if(mx!=ox||my!=oy){pointerdirty=1;
@@ -660,7 +704,7 @@ static int shortcut(uchar k){
   int d=KEY_WM_UP+k-KEY_WM_RESIZE_UP,step=U(12);
   resizewin(d,d==KEY_WM_LEFT?-step:d==KEY_WM_RIGHT?step:0,d==KEY_WM_UP?-step:d==KEY_WM_DOWN?step:0);return 1;
  }
- if(k==KEY_WM_SETTINGS){showsettings(!settings);return 1;}
+ if(k==KEY_WM_SETTINGS)return 1; /* reserved old key code */
  if(k>=KEY_WM_UP&&k<=KEY_WM_RIGHT){if(menu){menu=0;dirty=1;}movewin(k);return 1;}
  if(k==KEY_WM_NEW){menu=0;newterm();return 1;}
  if(k==KEY_WM_NEXT){if(menu){menu=0;dirty=1;}cycle(1);return 1;}
@@ -674,8 +718,45 @@ static int shortcut(uchar k){
 }
 static int startup;
 static void usage(int fd){
- put(fd,"usage: wm [-r 640x480|1024x768|1280x720|1920x1080] [-s auto|1|2|3] [-b] [-a msh|orbit|beacon] [-w black|graphite|slate|navy|teal|forest|wine|sand]\n");
+ put(fd,"usage: wm [-r 640x480|1024x768|1280x720|1920x1080] [-s auto|1|2|3] [-b] [-a msh|orbit|beacon] [-w NAME|#RRGGBB|/path.ppm]\n");
 }
+static int configline(char *p){
+ while(*p==' '||*p=='\t'||*p=='\r')p++;
+ if(!*p||*p=='#')return 0;
+ char *k=p;while(*p&&*p!=' '&&*p!='\t'&&*p!='=')p++;
+ if(!*p)return -1;*p++=0;
+ while(*p==' '||*p=='\t'||*p=='=')p++;
+ char *v=p;while(*p&&*p!=' '&&*p!='\t'&&*p!='\r')p++;
+ if(*p){char c=*p;*p++=0;if(c!='#'){while(*p==' '||*p=='\t'||*p=='\r')p++;if(*p&&*p!='#')return -1;}}
+ if(eq(k,"wallpaper")){if(setwall(v)<0)return -1;}
+ else if(eq(k,"color.background")){if(rgb(v,palette.rgb[0])<0)return -1;}
+ else if(eq(k,"color.text")){if(rgb(v,palette.rgb[1])<0)return -1;}
+ else if(eq(k,"color.active")){if(rgb(v,palette.rgb[2])<0)return -1;}
+ else if(eq(k,"color.border")){if(rgb(v,palette.rgb[3])<0)return -1;}
+ else if(eq(k,"color.focus")){if(rgb(v,palette.rgb[4])<0)return -1;}
+ else if(eq(k,"color.inactive")){if(rgb(v,palette.rgb[5])<0)return -1;}
+ else if(eq(k,"gap")){int n=integer(v);if(n<0||n>10)return -1;gap=n;}
+ else if(eq(k,"master")){int n=integer(v);if(n<40||n>70)return -1;ratio=n;}
+ else if(eq(k,"resolution")){
+  if(eq(v,"640x480")){W=640;H=480;}else if(eq(v,"1024x768")){W=1024;H=768;}
+  else if(eq(v,"1280x720")){W=1280;H=720;}else if(eq(v,"1920x1080")){W=1920;H=1080;}else return -1;
+ }else if(eq(k,"scale")){if(eq(v,"auto"))scale=0;else {int n=integer(v);if(n<1||n>3)return -1;scale=n;}}
+ else return -1;
+ return 0;
+}
+static int config(const char *path,int optional){
+ struct stat st;if(stat(path,&st)<0)return optional?0:-1;
+ if(st.type!=REG||st.size>1023)return -1;
+ int fd=open(path,RD);if(fd<0)return -1;
+ char buf[1024];int used=0,n;
+ while(used<st.size&&(n=read(fd,buf+used,st.size-used))>0)used+=n;
+ close(fd);if(used!=st.size)return -1;
+ for(int j=0;j<used;j++)if(!buf[j])return -1;
+ buf[used]=0;char *p=buf;
+ while(*p){char *line=p;while(*p&&*p!='\n')p++;if(*p)*p++=0;if(configline(line)<0)return -1;}
+ return 0;
+}
+
 static int options(int ac,char**av){
  int mode=0,sc=0,wp=0,app=0;
  for(int i=1;i<ac;i++){
@@ -687,7 +768,7 @@ static int options(int ac,char**av){
    else if(eq(r,"1920x1080")){W=1920;H=1080;}
    else return -1;
   }else if(eq(av[i],"-w")&&!wp&&i+1<ac){
-   wp=1;const char*r=av[++i];int j=0;while(j<8&&!eq(r,wallnames[j]))j++;if(j==8)return -1;wallpaper=j;
+   wp=1;if(setwall(av[++i])<0)return -1;
   }else if(eq(av[i],"-a")&&!app&&i+1<ac){app=1;const char*r=av[++i];
    if(eq(r,"msh"))startup=0;else if(eq(r,"orbit"))startup=1;else if(eq(r,"beacon"))startup=2;else return -1;
   }else if(eq(av[i],"-b")&&!banked){banked=1;
@@ -700,7 +781,7 @@ static int options(int ac,char**av){
    else return -1;
   }else return -1;
  }
- if(!sc||!scale)scale=W>=1280?2:1;
+ if(!scale)scale=W>=1280?2:1;
  /* Keep room for two columns, title controls, and the minimized strip. */
  if(W/scale<320||H/scale<200)return -1;
  COLS=W/CW;mx=W/2;my=H/2;return 0;
@@ -718,7 +799,9 @@ static void animate(void){
 }
 int main(int ac,char**av){
  if(ac==2&&eq(av[1],"-h")){usage(1);return 0;}
+ if(config("/etc/wm.conf",0)<0||config("/home/.wmrc",1)<0){put(2,"wm: invalid config\n");return 2;}
  if(options(ac,av)<0){usage(2);return 2;}
+ if(loadwall()<0){put(2,"wm: invalid or unreadable P6 wallpaper\n");return 2;}
  history=sbrk(WINDOWS*HISTORY*COLS);
  if(history==(void*)-1){put(2,"wm: insufficient memory for history\n");return 1;}
  /* Check the frame allocation before switching away from the console. */
@@ -729,6 +812,7 @@ int main(int ac,char**av){
  if(write(fb,&mode,sizeof(mode))!=sizeof(mode)){
   close(fb);put(2,"wm: display rejected selected resolution\n");return 1;
  }
+ if(palettechanged&&write(fb,&palette,sizeof(palette))!=sizeof(palette)){close(fb);put(2,"wm: palette rejected\n");return 1;}
  if((startup?newtool(startup):newterm())<0){
   while(count)retire(order[count-1],1);
   if(fb>=0)close(fb);
@@ -742,7 +826,6 @@ int main(int ac,char**av){
   }
   char keys[64];int nk=S(READY,kb,RD,0)>0?read(kb,keys,sizeof(keys)):0;
   for(int batch=0;batch<nk;batch++){uchar k=(uchar)keys[batch];
-   if(settingkey(k))continue;
    if(k==27){running=0;break;}
    if(shortcut(k))continue;
    if(focus>=0){struct window*q=windows+focus;if(q->kind)continue;

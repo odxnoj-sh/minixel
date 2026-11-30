@@ -102,7 +102,7 @@ static int present(const char*s,const struct fbrect *rect,uint count){
   * updates; flip only when a complete new image is ready. */
  int complete=count==1&&rect[0].x==0&&rect[0].y==0&&rect[0].w==width&&rect[0].h==height;
  int back=flip&&complete?1-front:front,bank=-1;
- for(uint i=0;i<count;i++)copyrect(s,(uint)back*framebytes,rect[i],&bank);
+ for(uint i=0;i<count;i++){copyrect(s,(uint)back*framebytes,rect[i],&bank);displayinput();}
  if(flip&&complete){
   vbe(9,back*height);uint y=vberead(9);
   if(y==(uint)back*height)front=back;
@@ -113,6 +113,13 @@ static int present(const char*s,const struct fbrect *rect,uint count){
 }
 int displaywrite(char*s,uint n){
  if(!graphics)return -1;
+ if(n==sizeof(struct fbpalette)){
+  const struct fbpalette *p=(const void*)s;
+  if(p->magic!=FB_PALETTE_MAGIC)return -1;
+  out(0x3c8,0);
+  for(uint i=0;i<256;i++)for(int j=0;j<3;j++)out(0x3c9,p->rgb[i][j]>>2);
+  return n;
+ }
  if(n==sizeof(struct fbmode)){
   struct fbmode m;memcpy(&m,s,sizeof(m));
   return changemode(m.width,m.height,0)<0?-1:(int)sizeof(m);

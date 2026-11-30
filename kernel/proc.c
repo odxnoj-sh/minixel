@@ -300,7 +300,7 @@ static int dispatch(int op, uint a, uint b, uint c)
 		return -1;
 	case READ: case WRITE: case OPEN: case CLOSE: case PIPE: case DUP:
 	case CHDIR: case GETCWD: case STAT: case MKDIR: case UNLINK: case LINK:
-	case READDIR: case CHMOD: case RMDIR: case ISATTY: case READY:
+	case READDIR: case CHMOD: case RMDIR: case RENAME: case ISATTY: case READY:
 		return fsop(op, a, b, c);
 	default:
 		return -1;
@@ -322,7 +322,6 @@ struct frame *trap(struct frame *f)
 			}
             /* Recover pending controller bytes even if an IRQ edge was lost. */
             if(in(0x64)&1){keyirq();wakeio();}
-            netpoll();
 			if ((f->cs & 3) == 3 && cur)
 				cur->ticks++;
 			for (int i = 0; i < NP; i++)

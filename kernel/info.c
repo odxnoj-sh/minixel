@@ -1,7 +1,7 @@
 #include "k.h"
 const char *sysnames[NSYS] =
     { "", "read", "write", "open", "close", "fork", "exec", "wait", "exit", "getpid", "pipe", "dup",
-"chdir", "getcwd", "stat", "mkdir", "unlink", "link", "readdir", "sleep", "kill", "chmod", "rmdir","sbrk","isatty","ready" };
+"chdir", "getcwd", "stat", "mkdir", "unlink", "link", "readdir", "sleep", "kill", "chmod", "rmdir","sbrk","isatty","ready","rename" };
 void word(struct buf *b, const char *s)
 {
 	while (*s && b->n < b->cap)
@@ -196,7 +196,7 @@ int info(int id, int pid, char *s, int cap)
  case 20:rtcinfo(b);break;case 21:word(b,"halt reboot\n");break;
  case 22:{uint bytes=0,pages=0;for(int j=0;j<NP;j++)if(procs[j].pd){uint n=procs[j].brkend-procs[j].brkbase;bytes+=n;pages+=(n+PAGE-1)/PAGE;}field(b,"user_break_bytes",bytes);field(b,"user_heap_pages",pages);break;}
  case 16:{uint live=0;for(int j=0;j<NP;j++)live+=!!procs[j].state;field(b,"processes",live);}field(b,"process_slots",NP);field(b,"per_process_fds",NF);field(b,"open_descriptions",NOPEN);field(b,"pipe_capacity_bytes",PAGE);field(b,"managed_frames",limit);fsstats(b);break;
-	case 17: netinfo(b);break;
+	case 17: break; /* reserved index */
 	case 18:word(b,"uid 0\ngid 0\nuser root\n");break;
 	case 8:
 		field(b,"scheduling_decisions",schedules);		field(b, "switches", switches);
@@ -216,7 +216,6 @@ int info(int id, int pid, char *s, int cap)
 		word(b, "cons vga-serial\nkbd i8042\nnull discard\nzero fill\n");
 		word(b, serial_available ? "serial com1\n" : "serial unavailable\n");
 		if(hasfb)word(b,"fb bochs-vga\n");if(hasmouse)word(b,"mouse i8042\n");
-		if(ethernet)word(b,"ether0 rtl8139\n");
 		if (mounted)
 			word(b, "storectl ata-pio\n");
 		break;

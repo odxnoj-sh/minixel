@@ -7,6 +7,9 @@
 #define FUN_MAX 32
 #define VAR_MAX 32
 #define ARG_MAX 8
+#define LOCAL_MAX 1024
+#define LOOP_MAX 16
+#define BREAK_MAX 64
 #define BASE 0x40000000u
 #define HEADER 84
 
@@ -16,9 +19,11 @@ static uchar image[IMAGE_MAX];
 static int pos, begin, end, tok, ip=HEADER, depth, functions, variables, locals;
 static uint value;
 struct function { char name[NAME_MAX+1]; int addr, argc; };
-struct variable { char name[NAME_MAX+1]; int offset; };
+struct variable { char name[NAME_MAX+1]; int offset, count; };
 static struct function fn[FUN_MAX];
 static struct variable var[VAR_MAX];
+static struct loop {int cont,n,breaks[BREAK_MAX];} loops[LOOP_MAX];
+static int loopdepth;
 
 static void fail(const char *msg)
 {
@@ -30,6 +35,8 @@ static void fail(const char *msg)
 static void enter(void){ if(++depth>64) fail("syntax nesting limit"); }
 static void leave(void){ depth--; }
 static int digit(int c){return c>='0'&&c<='9';}
+static int hexdigit(int c){if(digit(c))return c-'0';if(c>='a'&&c<='f')return c-'a'+10;if(c>='A'&&c<='F')return c-'A'+10;return -1;}
+static int escape(int c){if(c=='n')return '\n';if(c=='r')return '\r';if(c=='t')return '\t';if(c=='0')return 0;if(c=='\\'||c=='\''||c=='"')return c;fail("unsupported escape");return 0;}
 static int alpha(int c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='_';}
 static int space(int c){return c==' '||c=='\t'||c=='\r'||c=='\n';}
 static void next(void)
@@ -55,14 +62,20 @@ static void next(void)
         tok=ID;
     }else if(digit(c)){
         value=c-'0';
-        while(digit(source[pos])){
-            uint d=source[pos++]-'0';
-            if(value>(2147483647u-d)/10)fail("integer literal out of range");
-            value=value*10+d;
+        int base=10;
+        if(c=='0'&&(source[pos]=='x'||source[pos]=='X')){base=16;pos++;if(hexdigit(source[pos])<0)fail("invalid hex literal");}
+        int d;
+        while((d=hexdigit(source[pos]))>=0&&d<base){
+            pos++;if(value>(2147483647u-(uint)d)/(uint)base)fail("integer literal out of range");value=value*base+d;
         }
-        if(c=='0'&&pos-begin>1)fail("only decimal integer literals are supported");
+        if(base==10&&c=='0'&&pos-begin>1)fail("octal literals not supported");
         if(alpha(source[pos]))fail("unsupported number literal");
         tok=NUM;
+    }else if(c=='\''){
+        c=(uchar)source[pos++];if(!c||c=='\n'||c=='\'')fail("invalid character literal");
+        if(c=='\\'){c=(uchar)source[pos++];if(!c)fail("unterminated character literal");c=escape(c);}
+        if(source[pos]!='\'')fail("expected closing quote");
+        pos++;value=c;tok=NUM;
     }else if(c=='"'){
         while(source[pos]&&source[pos]!='"'){
             if(source[pos]=='\n')fail("newline in string");
@@ -116,10 +129,16 @@ static void epilogue(void){byte(0xc9);byte(0xc3);}
 static int findvar(const char *s){for(int i=0;i<variables;i++)if(eq(var[i].name,s))return i;return -1;}
 static int findfn(const char *s){for(int i=0;i<functions;i++)if(eq(fn[i].name,s))return i;return -1;}
 static void copyname(char *d,const char*s){while((*d++=*s++));}
-static void addvar(const char*s,int offset){if(variables==VAR_MAX||findvar(s)>=0)fail("duplicate variable or variable limit");copyname(var[variables].name,s);var[variables++].offset=offset;}
-static void loadvar(int i){byte(0x8b);byte(0x45);byte(var[i].offset);}
-static void storevar(int i){byte(0x89);byte(0x45);byte(var[i].offset);}
+static void addvar(const char*s,int offset){if(variables==VAR_MAX||findvar(s)>=0)fail("duplicate variable or variable limit");copyname(var[variables].name,s);var[variables].offset=offset;var[variables++].count=0;}
+static void loadvar(int i){byte(0x8b);byte(0x85);dword(var[i].offset);}
+static void storevar(int i){byte(0x89);byte(0x85);dword(var[i].offset);}
 static void expr(void);
+static void indexaddr(int v){
+ if(v<0||!var[v].count)fail("expected local int array");
+ need('[');expr();need(']');
+ /* lea edx,[ebp+eax*4+disp32] */
+ byte(0x8d);byte(0x94);byte(0x85);dword(var[v].offset);
+}
 static void puts_code(void)
 {
     if(tok!=STR)fail("puts requires a string literal");
@@ -147,7 +166,10 @@ static void primary(void)
     if(accept('(')){expr();need(')');return;}
     char s[NAME_MAX+1];name(s);
     if(!accept('(')){
-        int v=findvar(s);if(v<0)fail("unknown variable");loadvar(v);return;
+        int v=findvar(s);if(v<0)fail("unknown variable");
+        if(tok=='['){indexaddr(v);byte(0x8b);byte(0x02);return;}
+        if(var[v].count)fail("array requires an index");
+        loadvar(v);return;
     }
     if(findvar(s)>=0)fail("variable is not a function");
     if(eq(s,"puts")){puts_code();return;}
@@ -173,6 +195,7 @@ static void unary(void)
     if(accept('-')){unary();byte(0xf7);byte(0xd8);}
     else if(accept('+'))unary();
     else if(accept('!')){unary();test();boolean(0x94);}
+    else if(accept('~')){unary();byte(0xf7);byte(0xd0);}
     else primary();
     leave();
 }
@@ -181,6 +204,7 @@ static void binary(int op)
     byte(0x59); /* left operand in ecx, right in eax */
     if(op=='+'){byte(1);byte(0xc8);}
     else if(op=='-'){byte(0x29);byte(0xc1);byte(0x89);byte(0xc8);}
+    else if(op=='&'||op=='|'||op=='^'){byte(op=='&'?0x21:op=='|'?0x09:0x31);byte(0xc8);}
     else if(op=='*'){byte(0x0f);byte(0xaf);byte(0xc1);}
     else if(op=='/'||op=='%'){
         byte(0x91);byte(0x99);byte(0xf7);byte(0xf9); /* xchg eax,ecx; cdq; idiv ecx */
@@ -194,7 +218,10 @@ static void mul(void){unary();while(tok=='*'||tok=='/'||tok=='%'){int op=tok;nex
 static void add(void){mul();while(tok=='+'||tok=='-'){int op=tok;next();byte(0x50);mul();binary(op);}}
 static void rel(void){add();while(tok=='<'||tok=='>'||tok==LE||tok==GE){int op=tok;next();byte(0x50);add();binary(op);}}
 static void equal(void){rel();while(tok==EQ||tok==NE){int op=tok;next();byte(0x50);rel();binary(op);}}
-static void land(void){equal();while(accept(AND)){test();int skip=jump(0x84);equal();test();boolean(0x95);int done=jump(0);patch(skip,ip);imm(0,0);patch(done,ip);}}
+static void band(void){equal();while(accept('&')){byte(0x50);equal();binary('&');}}
+static void bxor(void){band();while(accept('^')){byte(0x50);band();binary('^');}}
+static void bor(void){bxor();while(accept('|')){byte(0x50);bxor();binary('|');}}
+static void land(void){bor();while(accept(AND)){test();int skip=jump(0x84);bor();test();boolean(0x95);int done=jump(0);patch(skip,ip);imm(0,0);patch(done,ip);}}
 static void lor(void){land();while(accept(OR)){test();int skip=jump(0x85);land();test();boolean(0x95);int done=jump(0);patch(skip,ip);imm(0,1);patch(done,ip);}}
 static void expr(void)
 {
@@ -202,12 +229,19 @@ static void expr(void)
     if(tok==ID){
         int p=begin;char s[NAME_MAX+1];name(s);
         if(accept('=')){
-            int v=findvar(s);if(v<0)fail("unknown assignment target");expr();storevar(v);leave();return;
+            int v=findvar(s);if(v<0||var[v].count)fail("invalid assignment target");expr();storevar(v);leave();return;
+        }
+        if(tok=='['){
+            int level=0;do{if(tok=='[')level++;if(tok==']')level--;if(tok==END)fail("missing ]");next();}while(level);
+            int assignment=tok=='=';pos=p;next();
+            if(assignment){name(s);indexaddr(findvar(s));need('=');byte(0x52);expr();byte(0x5a);byte(0x89);byte(0x02);leave();return;}
         }
         pos=p;next();
     }
     lor();leave();
 }
+static void loopstart(int cont){if(loopdepth==LOOP_MAX)fail("loop nesting limit");loops[loopdepth++]=(struct loop){.cont=cont};}
+static void loopend(void){struct loop *l=&loops[--loopdepth];for(int i=0;i<l->n;i++)patch(l->breaks[i],ip);}
 static void stmt(void)
 {
     enter();
@@ -216,7 +250,16 @@ static void stmt(void)
         need('(');expr();need(')');test();int no=jump(0x84);stmt();
         if(keyword("else")){int done=jump(0);patch(no,ip);stmt();patch(done,ip);}else patch(no,ip);
     }else if(keyword("while")){
-        int again=ip;need('(');expr();need(')');test();int done=jump(0x84);stmt();patch(jump(0),again);patch(done,ip);
+        int again=ip;need('(');expr();need(')');test();int done=jump(0x84);loopstart(again);stmt();patch(jump(0),again);patch(done,ip);loopend();
+    }else if(keyword("for")){
+        need('(');if(tok!=';')expr();need(';');int cond=ip,done=0;
+        if(tok!=';'){expr();test();done=jump(0x84);}need(';');
+        int body=jump(0),step=ip;if(tok!=')')expr();need(')');patch(jump(0),cond);patch(body,ip);
+        loopstart(step);stmt();patch(jump(0),step);if(done)patch(done,ip);loopend();
+    }else if(keyword("break")){
+        need(';');if(!loopdepth)fail("break outside loop");struct loop*l=&loops[loopdepth-1];if(l->n==BREAK_MAX)fail("too many breaks");l->breaks[l->n++]=jump(0);
+    }else if(keyword("continue")){
+        need(';');if(!loopdepth)fail("continue outside loop");patch(jump(0),loops[loopdepth-1].cont);
     }else if(keyword("return")){expr();need(';');epilogue();}
     else if(word("int"))fail("declare locals at the start of a function");
     else if(!accept(';')){expr();need(';');}
@@ -240,8 +283,11 @@ static void function(void)
     while(keyword("int")){
         do{
             name(s);if(variables==VAR_MAX)fail("variable limit");
-            int v=variables;addvar(s,-4*(++locals));
-            if(accept('=')){expr();storevar(v);}
+            int v=variables,n=1,array=0;
+            if(accept('[')){if(tok!=NUM||!value||value>LOCAL_MAX)fail("invalid array length");n=value;array=n;next();need(']');}
+            if(n>LOCAL_MAX-locals)fail("local stack limit");
+            locals+=n;addvar(s,-4*locals);var[v].count=array;
+            if(accept('=')){if(array)fail("array initializers not supported");expr();storevar(v);}
         }while(accept(','));need(';');
     }
     set32(alloc,4*locals);
@@ -260,7 +306,7 @@ static void elf(void)
 }
 int main(int ac,char **av)
 {
-    if(ac==2&&eq(av[1],"--version")){put(1,"mcc 0.1 (MINIXEL i386)\n");return 0;}
+    if(ac==2&&eq(av[1],"--version")){put(1,"mcc 0.2 (MINIXEL i386)\n");return 0;}
     if(ac!=2&&!(ac==4&&eq(av[2],"-o"))){put(2,"usage: mcc source.c [-o output]\n");return 2;}
     const char *out=ac==4?av[3]:"a.out";struct stat st;
     if(stat(av[1],&st)<0||st.type!=REG||st.size<0||st.size>SOURCE_MAX){put(2,"mcc: source must be a regular file of at most 8192 bytes\n");return 1;}
@@ -271,7 +317,7 @@ int main(int ac,char **av)
     for(int i=0;i<n;i++)if(!source[i]){put(2,"mcc: NUL byte in source\n");return 1;}
     source[n]=0;elf();
     if(stat(out,&st)==0){put(2,"mcc: output already exists\n");return 1;}
-    f=open(out,WR|CREATE|TRUNC);if(f<0){put(2,"mcc: cannot create output\n");return 1;}
+    f=open(out,WR|CREATE|EXCL);if(f<0){put(2,"mcc: cannot create output\n");return 1;}
     r=send(f,image,ip);close(f);
     if(r<0||S(CHMOD,out,0755,0)<0){S(UNLINK,out,0,0);put(2,"mcc: cannot write executable\n");return 1;}
     return 0;

@@ -1,7 +1,7 @@
 """Native compiler integration checks, executed in a MINIXEL guest."""
 
 def compiler(g, expect, includes):
-    includes(g.cmd('mcc --version'), 'mcc 0.1')
+    includes(g.cmd('mcc --version'), 'mcc 0.2')
     lines = [
         'int fact(int n){if(n<=1)return 1;return n*fact(n-1);}',
         'int sub(int a,int b){return a-b;}',
@@ -20,4 +20,16 @@ def compiler(g, expect, includes):
     expect(g.cmd("echo 'int main(void){return missing;}' >/tmp/mcc-bad.c"), '')
     includes(g.cmd('mcc /tmp/mcc-bad.c -o /tmp/mcc-bad; echo $?'), 'mcc: line 1:', '1\n')
     expect(g.cmd('test -e /tmp/mcc-bad; echo $?'), '1\n')
+    source = [
+        "int main(void){int a[64],i,s=0;",
+        "for(i=0;i<64;i=i+1){a[i]=i&0xf;}",
+        "for(i=0;i<64;i=i+1){if(i==2)continue;if(i==5)break;s=s+a[i];}",
+        "if(s==8&&(a[63]^0xf)==0&&('A'|1)==65&&~0==-1)return 43;return 99;}",
+    ]
+    for i,line in enumerate(source):
+        # printf-free shell quoting; character literal represented in double quotes.
+        expect(g.cmd('echo "'+line+'" '+('>>' if i else '>')+'/tmp/mcc-array.c'),'')
+    expect(g.cmd('mcc /tmp/mcc-array.c -o /tmp/mcc-array; echo $?'),'0\n')
+    expect(g.cmd('/tmp/mcc-array; echo $?'),'43\n')
+    expect(g.cmd('rm /tmp/mcc-array.c /tmp/mcc-array'),'')
     expect(g.cmd('rm /tmp/mcc-demo.c /tmp/mcc-demo /tmp/mcc-bad.c'), '')

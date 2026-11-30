@@ -1,3 +1,4 @@
-rm path ...
-Unlink each non-directory path. Does not recursively remove directories.
-No option processing. Returns 1 if an operand is missing or fails.
+rm [-rf] [--] path ...
+-r or -R removes directory trees; -f ignores missing operands.
+Uses bounded path storage. Root and final . or .. are rejected.
+Errors are reported; partial deletion is possible on failure.
