@@ -49,7 +49,8 @@ static int setmode(uint x,uint y){
  if(vberead(1)!=x||vberead(2)!=y||vberead(3)!=8||
     !(vberead(4)&1)||vberead(6)!=x||vberead(7)<y||
     vberead(8)||vberead(9))return -1;
- flip=vberead(7)>=2*y;
+ /* Both scanout pages must fit the supervisor LFB mapping. */
+ flip=vberead(7)>=2*y && (!linear || x*y<=0x400000u/2);
  front=0;width=x;height=y;framebytes=x*y;
  static const uchar colors[][3]={
   {0,0,0},{208,208,208},{136,136,136},{80,80,80},
@@ -72,9 +73,11 @@ int displayopen(void){
 static int changemode(uint x,uint y,uint flags){
  if(!allowed(x,y)||(flags&~FB_BANKED))return -1;
  if(x==width&&y==height&&forcebank==(int)flags)return 0;
- uint oldx=width,oldy=height;int oldbank=forcebank;forcebank=flags;
+ forcebank=flags;
  if(setmode(x,y)==0)return 0;
- forcebank=oldbank;if(setmode(oldx,oldy)<0)displayclose();
+ /* Reprogramming a mode destroys its pixels and palette. On hardware
+  * failure restore the text console, not a half-restored graphics mode. */
+ displayclose();
  return -1;
 }
 /* The syscall runs with IRQs masked. Drain pending i8042 bytes between
@@ -85,7 +88,7 @@ static void copyspan(const char*s,uint off,uint left,int *bank){
   memcpy((void*)(VGA_LFB+off),s,n);off+=n;s+=n;left-=n;
   if(left)displayinput();}return;}
  while(left){
-  uint pos=off&65535u,m=65536u-pos;if(m>left)m=left;
+  uint pos=off&65535u,m=65536u-pos;if(m>left)m=left;if(m>32768u)m=32768u;
   if(*bank!=(int)(off>>16)){*bank=off>>16;vbe(5,*bank);}
   char*dst=(char*)(0xa0000u+pos);uint count=m;
   asm volatile("cld;rep movsb":"+D"(dst),"+S"(s),"+c"(count)::"memory");off+=m;left-=m;if(left)displayinput();
@@ -106,8 +109,12 @@ static int present(const char*s,const struct fbrect *rect,uint count){
  if(flip&&complete){
   vbe(9,back*height);uint y=vberead(9);
   if(y==(uint)back*height)front=back;
-  else if(y==0||y==height){flip=0;front=y/height;copyrect(s,(uint)front*framebytes,rect[0],&bank);}
-  else return -1;
+  else {
+   /* A failed flip must not leave scanout pointing at an unknown page. */
+   if(y!=0&&y!=height){vbe(9,0);y=vberead(9);}
+   if(y!=0&&y!=height)return -1;
+   flip=0;front=y/height;copyrect(s,(uint)front*framebytes,rect[0],&bank);
+  }
  }
  return 0;
 }
@@ -135,10 +142,13 @@ int displaywrite(char*s,uint n){
    struct fbrect r=u.rect[i];
    if(!r.w||!r.h||r.x>=width||r.y>=height||r.w>width-r.x||r.h>height-r.y)return -1;
   }
-  return present((const char*)u.pixels,u.rect,u.count)<0?-1:(int)n;
+  if(present((const char*)u.pixels,u.rect,u.count)<0){displayclose();return -1;}
+  return (int)n;
  }
  if(n!=framebytes)return -1;
- struct fbrect r={0,0,width,height};return present(s,&r,1)<0?-1:(int)n;
+ struct fbrect r={0,0,width,height};
+ if(present(s,&r,1)<0){displayclose();return -1;}
+ return (int)n;
 }
 void displayclose(void){
  if(!graphics)return;

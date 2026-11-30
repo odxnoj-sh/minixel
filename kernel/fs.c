@@ -165,7 +165,7 @@ void fsinit(void)
 {
 	nodes[1] = (struct inode) {.type = DIR,.mode = 0755,.links = 1 };
 	const char *dirs[] =
-	    { "/bin", "/dev", "/etc", "/home", "/kern", "/proc", "/tmp", "/usr", "/usr/share",
+	    { "/bin", "/dev", "/etc", "/home", "/kern", "/proc", "/tmp", "/usr", "/usr/share", "/usr/share/fonts",
    "/usr/share/misc", "/usr/share/man", 0 };
 	for (int i = 0; dirs[i]; i++)
 		if (add(dirs[i], DIR, 0755, 0) < 0)
@@ -554,7 +554,13 @@ int fsop(int op, uint a, uint b, uint c)
  }
  if(b==RD&&n->type==DEV&&(n->aux==0||n->aux==3||n->aux==4||n->aux==7))return inputready(n->aux);
  return 1;}
- if(op==ISATTY)return a<NF&&cur->fd[a]>=0&&files[cur->fd[a]].node==cons;
+ if(op==ISATTY){
+  if(a>=NF||cur->fd[a]<0)return 0;
+  if(files[cur->fd[a]].node==cons)return 1;
+  if(files[cur->fd[a]].node<=0||nodes[files[cur->fd[a]].node].type!=FIFO)return 0;
+  for(int j=0;j<NP;j++)if(procs[j].state&&procs[j].pid==cur->session&&procs[j].fd[0]==cur->fd[a])return 1;
+  return 0;
+ }
 	if (op == PIPE)
 		return pipefd(a);
 	if (op == GETCWD) {

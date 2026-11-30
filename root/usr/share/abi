@@ -93,3 +93,9 @@ A 772-byte fbpalette write starts with uint magic 0x50414c31 followed
 by 256 RGB triples (8 bits per channel). VGA DAC quantizes to RGB666.
 Returns 772 on success, -1 on invalid magic. Text palette is restored
 on final display close.
+
+JOBCTL follows RENAME. Interactive terminal leaders register a session;
+BEGIN/END bracket foreground commands. INTERRUPT cancels the selected
+child session with status 130, CLOSE terminates it with status 143.
+Only a direct parent can interrupt or close another terminal session.
+This is not POSIX signals, process groups, or full job control.

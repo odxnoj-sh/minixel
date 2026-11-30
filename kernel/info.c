@@ -1,7 +1,7 @@
 #include "k.h"
 const char *sysnames[NSYS] =
     { "", "read", "write", "open", "close", "fork", "exec", "wait", "exit", "getpid", "pipe", "dup",
-"chdir", "getcwd", "stat", "mkdir", "unlink", "link", "readdir", "sleep", "kill", "chmod", "rmdir","sbrk","isatty","ready","rename" };
+"chdir", "getcwd", "stat", "mkdir", "unlink", "link", "readdir", "sleep", "kill", "chmod", "rmdir","sbrk","isatty","ready","rename","jobctl" };
 void word(struct buf *b, const char *s)
 {
 	while (*s && b->n < b->cap)

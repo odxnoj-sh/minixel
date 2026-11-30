@@ -424,22 +424,96 @@ void keyirq(void){
  }
 }
 
-int input(int dev)
-{
-	if (dev != 4 && kr != kw)
-		return keys[kr++ % 128];
-	if (serial_available && dev != 3 && (in(0x3fd) & 1)) {
-		int c = in(0x3f8);
-		return c == '\r' ? '\n' : c;
-	}
-	return -1;
+/* Buffered UART input lets Ctrl-C reach a running program without a read.
+ * Never remove ordinary serial bytes just to inspect the interrupt key. */
+static uchar serialq[512];
+static uint sr,sw;
+void serialpoll(void){
+ if(!serial_available)return;
+ for(int i=0;i<32&&sw-sr<sizeof(serialq)&&(in(0x3fd)&1);i++){
+  int c=in(0x3f8);serialq[sw++%sizeof(serialq)]=c=='\r'?'\n':c;
+ }
+}
+int takebreak(void){
+ for(uint i=kr;i!=kw;i++)if(keys[i%128]==3){kr=i+1;return 1;}
+ for(uint i=sr;i!=sw;i++)if(serialq[i%sizeof(serialq)]==3){sr=i+1;return 1;}
+ return 0;
+}
+int input(int dev){
+ if(dev!=4&&kr!=kw){if(keys[kr%128]==3&&consolejobactive())return -1;return keys[kr++%128];}
+ if(dev!=3){serialpoll();if(sr!=sw){if(serialq[sr%sizeof(serialq)]==3&&consolejobactive())return -1;return serialq[sr++%sizeof(serialq)];}}
+ return -1;
 }
 static int cmos(int r){out(0x70,r);return in(0x71);}
-void rtcinfo(struct buf*b){
- int regs[]={9,8,7,4,2,0},a[6],prev[6]={-1};for(int attempt=0;attempt<10;attempt++){
- int timeout=100000;while((cmos(10)&128)&&--timeout);if(!timeout)return;int mode=cmos(11);
- for(int i=0;i<6;i++){int val=cmos(regs[i]),pm=i==3&&(val&128);if(i==3)val&=127;if(!(mode&4))val=(val>>4)*10+(val&15);if(i==3&&!(mode&2))val=val%12+(pm?12:0);a[i]=val;}
- if(!memcmp(a,prev,sizeof(a))){word(b,"20");for(int i=0;i<6;i++){if(i)word(b,i<=2?"-":i==3?" ":":");if(a[i]<10)word(b,"0");num(b,a[i]);}word(b,"\n");return;}memcpy(prev,a,sizeof(a));}
+/* RTC samples must be valid in their reported encoding and stable across
+ * the update-in-progress boundary. This system retains its 2000-2099 epoch. */
+static int rtcdecode(const int raw[6], int mode, int a[6])
+{
+    static const uchar days[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    int pm = raw[3] & 128;
+    for (int i = 0; i < 6; i++) {
+        int v = raw[i];
+        if (i == 3 && !(mode & 2))
+            v &= 127;
+        if (!(mode & 4)) {
+            if ((v & 15) > 9 || (v >> 4) > 9)
+                return -1;
+            v = (v >> 4) * 10 + (v & 15);
+        }
+        a[i] = v;
+    }
+    if (!(mode & 2)) {
+        if (a[3] < 1 || a[3] > 12)
+            return -1;
+        a[3] = a[3] % 12 + (pm ? 12 : 0);
+    }
+    if (a[0] < 0 || a[0] > 99 || a[1] < 1 || a[1] > 12 ||
+        a[2] < 1 || a[3] < 0 || a[3] > 23 ||
+        a[4] < 0 || a[4] > 59 || a[5] < 0 || a[5] > 59)
+        return -1;
+    int maxday = days[a[1] - 1] + (a[1] == 2 && a[0] % 4 == 0);
+    return a[2] <= maxday ? 0 : -1;
 }
 
-int inputready(int id){int serial=serial_available&&(in(0x3fd)&1);return id==7?mr!=mw:id==3?kr!=kw:id==4?(!serial_available||serial):kr!=kw||serial;}
+static int rtcsample(int a[6])
+{
+    static const uchar regs[6] = {9,8,7,4,2,0};
+    int timeout = 100000;
+    while ((cmos(10) & 128) && --timeout)
+        ;
+    if (!timeout)
+        return -1;
+    int mode = cmos(11), raw[6];
+    for (int i = 0; i < 6; i++)
+        raw[i] = cmos(regs[i]);
+    if ((cmos(10) & 128) || cmos(11) != mode)
+        return -1;
+    return rtcdecode(raw, mode, a);
+}
+
+void rtcinfo(struct buf *b)
+{
+    int a[6], prev[6], have = 0;
+    for (int attempt = 0; attempt < 10; attempt++) {
+        if (rtcsample(a) < 0) {
+            have = 0;
+            continue;
+        }
+        if (have && !memcmp(a, prev, sizeof(a))) {
+            word(b, "20");
+            for (int i = 0; i < 6; i++) {
+                if (i)
+                    word(b, i <= 2 ? "-" : i == 3 ? " " : ":");
+                if (a[i] < 10)
+                    word(b, "0");
+                num(b, a[i]);
+            }
+            word(b, "\n");
+            return;
+        }
+        memcpy(prev, a, sizeof(a));
+        have = 1;
+    }
+}
+
+int inputready(int id){int serial=serial_available&&(sr!=sw||(in(0x3fd)&1));return id==7?mr!=mw:id==3?kr!=kw:id==4?(!serial_available||serial):kr!=kw||serial;}

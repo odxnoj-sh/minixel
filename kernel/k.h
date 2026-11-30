@@ -15,6 +15,7 @@ enum { UNUSED, RUN, BLOCK, ZOMBIE };
 struct proc {
 	int pid, parent, state, status, cwd, fd[NF], wakeio, retrying;
 	uint brkbase, brkend;
+	int session, jobactive, cancelled, consolejob;
 	uint ticks, switches, wake, *pd, *pt;
 	struct frame *f;
 	char name[32], args[1536];
@@ -113,3 +114,7 @@ int mouseread(void*,uint);int inputready(int);
 /* Supervisor-only mapping of the first 4 MiB of the VGA PCI BAR. */
 #define VGA_LFB 0xe0000000u
 int mapvga(uint);
+
+int takebreak(void);
+void serialpoll(void);
+int consolejobactive(void);

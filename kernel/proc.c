@@ -163,6 +163,7 @@ static struct proc *slot(void)
 
 static int clone(void)
 {
+	if(cur->jobactive && cur->cancelled) return -1;
 	struct proc *p = slot();
 	if (!p)
 		return -1;
@@ -177,6 +178,7 @@ static int clone(void)
 	inherit(p, cur);
 	p->brkbase=cur->brkbase;p->brkend=cur->brkend;
 	p->parent = cur->pid;
+	p->session = cur->session;
 	fpsave(cur);
 	memcpy(p->fp, cur->fp, sizeof(p->fp));
 	*p->f = *cur->f;
@@ -226,6 +228,58 @@ static void die(struct proc *p, int rc)
 	wakeio();
 }
 
+/* Each interactive terminal has a session leader. A foreground command
+ * and every descendant inherit the session, including orphaned children.
+ * Cancel only the selected session, never init or another terminal. */
+static int live(struct proc *p){return p->state==RUN||p->state==BLOCK;}
+static int canceljob(struct proc *leader,int closing){
+ if(!closing&&!leader->jobactive)return 0;
+ int id=leader->pid,rc=closing?143:130;
+ if(!closing)leader->cancelled=1;
+ for(int i=0;i<NP;i++){
+  struct proc *p=procs+i;
+  if(p!=leader&&p!=cur&&live(p)&&p->session==id)die(p,rc);
+ }
+ if(cur!=leader&&live(cur)&&cur->session==id)die(cur,rc);
+ if(closing&&live(leader))die(leader,rc);
+ return 1;
+}
+static int jobctl(uint action,uint pid){
+ if(action==JOB_REGISTER){
+  if(pid>1||(pid==1&&cur->parent!=1))return -1;
+  cur->session=cur->pid;cur->consolejob=pid==1;return 0;
+ }
+ if(action==JOB_BEGIN||action==JOB_END){
+  if(cur->session!=cur->pid)return 0;
+  if(action==JOB_BEGIN){cur->jobactive=1;cur->cancelled=0;return 0;}
+  int rc=cur->cancelled;cur->jobactive=cur->cancelled=0;return rc;
+ }
+ if(action!=JOB_INTERRUPT&&action!=JOB_CLOSE)return -1;
+ for(int i=0;i<NP;i++){
+  struct proc *p=procs+i;
+  if(p->state&&p->parent==cur->pid&&(uint)p->pid==pid)
+   return canceljob(p,action==JOB_CLOSE);
+ }
+ return -1;
+}
+/* Run only at a user trap boundary or in the scheduler, never from
+ * a nested IRQ while another kernel operation uses the address space. */
+int consolejobactive(void){
+ if(graphics)return 0;
+ for(int i=0;i<NP;i++)if(live(procs+i)&&procs[i].consolejob&&procs[i].jobactive)return 1;
+ return 0;
+}
+static void consolebreak(void){
+ if(graphics)return;
+ for(int i=0;i<NP;i++){
+  struct proc *p=procs+i;
+  if(live(p)&&p->consolejob&&p->jobactive){
+   serialpoll();if(takebreak())canceljob(p,0);
+   return;
+  }
+ }
+}
+
 static int waitchild(int pid, uint dest)
 {
 	if (dest && !valid(dest, 4, 1))
@@ -265,6 +319,7 @@ static int dispatch(int op, uint a, uint b, uint c)
 {
 	char path[PATH];
 	switch (op) {
+	case JOBCTL: return jobctl(a,b);
 	case FORK:
 		return clone();
 	case EXEC:
@@ -316,6 +371,7 @@ struct frame *trap(struct frame *f)
 		event(TIRQ, v - 32, 0, 0, 0);
 		if (v == 32) {
 			ticks++;
+            serialpoll();
 			if (++second_ticks == 100) {
 				second_ticks = 0;
 				uptime_seconds++;
@@ -326,7 +382,7 @@ struct frame *trap(struct frame *f)
 				cur->ticks++;
 			for (int i = 0; i < NP; i++)
 				if (procs[i].state == BLOCK
-				    && ((procs[i].wakeio==2 && (!serial_available || inputready(4))) || ((procs[i].wakeio==0||procs[i].wakeio==3) && (int)(ticks - procs[i].wake) >= 0)))
+				    && ((procs[i].wakeio==2 && inputready(0)) || ((procs[i].wakeio==0||procs[i].wakeio==3) && (int)(ticks - procs[i].wake) >= 0)))
 					procs[i].state = RUN;
 		}
 		if (v == 33 || v==44) {
@@ -345,6 +401,7 @@ struct frame *trap(struct frame *f)
 	if (!cur || cur->state != RUN)
 		panic("trap without runnable process");
 	cur->f = f;
+	if(v>=32&&v<48)consolebreak();
 	if (v == 128) {
 		uint op = f->eax;
 		if (op && op < NSYS) {
@@ -373,6 +430,7 @@ struct frame *trap(struct frame *f)
 	}
 	schedules++;int start = cur - procs;
 	for (;;) {
+        consolebreak();
 		for (int j = 1; j <= NP; j++) {
 			struct proc *p = procs + ((start + j) % NP);
 			if (p->state == RUN) {

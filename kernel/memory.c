@@ -75,16 +75,33 @@ int mapvga(uint physical)
  activate(0); /* Called at boot, before any user address space exists. */
  return 0;
 }
+static uint findfree(uint start, uint end)
+{
+    if (start >= end)
+        return end;
+    for (uint byte = start / 8; byte <= (end - 1) / 8; byte++) {
+        uint bits = avail[byte] & (uchar)~busy[byte];
+        if (byte == start / 8)
+            bits &= 0xffu << (start % 8);
+        if (bits) {
+            uint i = byte * 8 + (uint)__builtin_ctz(bits);
+            return i < end ? i : end;
+        }
+    }
+    return end;
+}
+
 uint *page(void)
 {
-	for (uint i = freehint; i < limit; i++)
-		if (bit(avail, i) && !bit(busy, i)) {
-			set(busy, i, 1);
-			used++;
-			freehint=i+1;
-			return memset((void *)(i * PAGE), 0, PAGE);
-		}
-	return 0;
+    if (used >= usable)
+        return 0;
+    uint i = findfree(freehint, limit);
+    if (i == limit)
+        return 0;
+    set(busy, i, 1);
+    used++;
+    freehint = i + 1;
+    return memset((void *)(i * PAGE), 0, PAGE);
 }
 
 void release(void *p)
@@ -104,18 +121,22 @@ void activate(struct proc *p)
 
 int space(struct proc *p)
 {
-	p->pd = page();
-	if (!p->pd)
-		return -1;
-	p->pt = page();
-	if (!p->pt) {
-		release(p->pd);
-		p->pd = 0;
-		return -1;
-	}
-	memcpy(p->pd, pd, PAGE);
-	p->pd[BASE >> 22] = (uint)p->pt | 7;
-	return 0;
+    /* Publish both tables together. Failure leaves the old state intact. */
+    if (!p || p->pd || p->pt)
+        return -1;
+    uint *directory = page();
+    if (!directory)
+        return -1;
+    uint *table = page();
+    if (!table) {
+        release(directory);
+        return -1;
+    }
+    memcpy(directory, pd, PAGE);
+    directory[BASE >> 22] = (uint)table | 7;
+    p->pt = table;
+    p->pd = directory;
+    return 0;
 }
 
 void drop(struct proc *p)
