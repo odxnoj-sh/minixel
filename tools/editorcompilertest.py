@@ -19,7 +19,7 @@ typedef unsigned int uint;
 typedef unsigned char uchar;
 enum { REG=1, DIR, DEV, INFO, FIFO };
 enum { RD=0, WR=1, RW=2, CREATE=4, TRUNC=8, APPEND=16, EXCL=32 };
-enum { GETPID=9, WRITE=2, EXIT=8, CHMOD=21, UNLINK=16, RENAME=26 };
+enum { GETPID=9, WRITE=2, EXIT=8, CHMOD=21, UNLINK=16, RENAME=26, ISATTY=24 };
 struct mxstat { int type,mode,size,links,ino; };
 static int mxstat(const char*p,struct mxstat*s){struct stat st;if(stat(p,&st)<0)return -1;*s=(struct mxstat){S_ISREG(st.st_mode)?REG:DIR,st.st_mode,st.st_size,st.st_nlink,st.st_ino};return 0;}
 static int mxopen(const char*p,int f){int x=(f&3);if(f&CREATE)x|=O_CREAT;if(f&TRUNC)x|=O_TRUNC;if(f&APPEND)x|=O_APPEND;if(f&EXCL)x|=O_EXCL;return open(p,x,0644);}
@@ -56,7 +56,9 @@ def run():
         assert r.returncode==0 and (d/'text').read_bytes()==b'last\nnext\n',r
         r=ed('a\n'+'x'*300+'\nq\n.\nQ\n')
         assert r.returncode==0 and r.stderr=='?\n' and (d/'text').read_bytes()==b'last\nnext\n',r
-        print('ed: line replacement, numbered output, safe save failure, unterminated line and overflow handling: PASS')
+        r=ed('1c\n'+'x'*300+'\n.\nw\nq\n')
+        assert r.returncode==0 and r.stderr=='?\n' and (d/'text').read_bytes()==b'last\nnext\n',r
+        print('ed: line replacement, numbered output, safe save failure, unterminated line, overflow and edit rollback: PASS')
         good=[
             'int main(void){return 42;}',
             'int f(int n){if(n<2)return 1;return n*f(n-1);}int main(void){return f(5);}',

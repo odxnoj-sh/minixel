@@ -12,3 +12,7 @@ Save creates an exclusive temporary sibling, writes and closes it,
 then renames it over the target. An existing target is kept on error.
 Replacement does not preserve hardlink identity. Use sync to commit
 /home to the optional disk. No undo or full-screen terminal mode yet.
+
+Interactive input is echoed; h shows commands. To create a file, enter a,
+type lines, enter . alone, then w and q. Failed c/a/i input leaves the
+original buffer unchanged. Ctrl-C terminates the foreground editor.

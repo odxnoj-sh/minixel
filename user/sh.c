@@ -7,7 +7,7 @@ struct token {
 };
 static char pool[3072], vars[20][128], *environment[21];
 static unsigned char pattern[sizeof(pool)];
-static int nv, status;
+static int nv, status, interrupted;
 static int scriptfd=-1,scriptargc;static char**scriptargv;
 static int operator(char c)
 {
@@ -244,6 +244,7 @@ static int pipeline(struct token *t, int n)
 		return r;
 	}
 	int prev = -1, pids[STAGES], launched = 0, rc = 1;
+	S(JOBCTL, JOB_BEGIN, 0, 0);
 	for (int i = 0; i <= k; i++) {
 		int pp[2] = { -1, -1 };
 		if (i < k && S(PIPE, pp, 0, 0) < 0)
@@ -295,12 +296,17 @@ static int pipeline(struct token *t, int n)
 	for (int i = 0; i < launched; i++)
 		if (wait(pids[i], &rc) != pids[i])
 			rc = 1;
+	if (S(JOBCTL, JOB_END, 0, 0) > 0) {
+		interrupted = 1;
+		put(1, "^C\n");
+		return 130;
+	}
 	return launched == k + 1 ? rc : 1;
 }
 
 static void line(char *s)
 {
-	int sep = 0;
+	int sep = 0;interrupted=0;
 	while (*s) {
 		struct token t[WORDS];
 		int next = 0, n = tokens(&s, t, &next);
@@ -309,7 +315,7 @@ static void line(char *s)
 			break;
 		}
 		if (n && !(sep == '&' && status) && !(sep == '|' && !status))
-			status = pipeline(t, n);
+			{status = pipeline(t, n);if(interrupted)break;}
 		sep = next;
 	}
 }
@@ -516,6 +522,7 @@ int main(int ac, char **av)
 		return 1;
 	scriptfd=f;int interactive=force||(ac==1&&S(ISATTY,0,0,0));
 	char buf[1024];
+	if(interactive&&!force)S(JOBCTL,JOB_REGISTER,1,0);
 	if (interactive) put(1,"Welcome to MINIXEL!\nType help for available commands.\n");
 	for (;;) {
 		if (interactive) {
