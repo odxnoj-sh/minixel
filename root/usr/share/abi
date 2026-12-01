@@ -99,3 +99,55 @@ BEGIN/END bracket foreground commands. INTERRUPT cancels the selected
 child session with status 130, CLOSE terminates it with status 143.
 Only a direct parent can interrupt or close another terminal session.
 This is not POSIX signals, process groups, or full job control.
+
+28 lseek fd, signed offset, whence (0 SET, 1 CUR, 2 END) -> offset or -1
+29 monoticks -> low 32 bits of 100 Hz tick counter
+
+ABI 74 extension (legacy IDs 1..29 preserved):
+30 fstat
+31 readdirx
+32 dirrewind
+33 getppid
+34 waitx
+35 getpgid
+36 getsid
+37 setpgid
+38 setsid
+39 sigsend
+40 umask
+41 openmode
+42 mkdirmode
+43 getfl
+44 flock
+45 sigaction
+46 sigmask
+47 sigpending
+48 sigreturn
+49 alarm
+50 poll
+51 getcred
+52 setcred
+53 statx
+54 fstatx
+55 chown
+56 accessx
+57 ttyget
+58 ttyset
+59 ttygetpgrp
+60 ttysetpgrp
+61 sigactionx
+62 getgroups
+63 setgroups
+64 seteid
+65 fctl
+66 ftruncate
+67 fchmod
+68 ptyopen
+69 ttyname
+70 ptywin
+71 symlink
+72 readlink
+73 lstatx
+74 atop
+Extended APIs may return negative errno values. Legacy clients must test <0.
+Type 6 remains reserved; PTY=7, symlink=8.

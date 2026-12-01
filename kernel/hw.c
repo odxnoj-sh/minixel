@@ -44,7 +44,7 @@ void copy(char *d, const char *s, int n)
 }
 
 static int pos;
-int serial_available;
+int serial_available, kbd_available;
 static volatile ushort *screen = (void *)0xb8000;
 static void screenput(int c)
 {
@@ -202,12 +202,16 @@ void kstack(uint a)
 
 char cpu[16];
 uint signature;
-static void kbdwait(void)
+static int kbdwait(void)
 {
-	for (int i = 0; i < 100000; i++)
-		if (!(in(0x64) & 2))
-			return;
-	panic("i8042 busy");
+	for (int i = 0; i < 100000; i++) {
+		int s = in(0x64);
+		if (s == 0xff)
+			return -1;
+		if (!(s & 2))
+			return 0;
+	}
+	return -1;
 }
 
 static int kbdbyte(void)
@@ -218,37 +222,45 @@ static int kbdbyte(void)
 	return -1;
 }
 
-static void keyboard(void)
+static int keyboard(void)
 {
-	kbdwait();
+	if (kbdwait() < 0)
+		return -1;
 	out(0x64, 0xad);
 	for (int i = 0; i < 32 && (in(0x64) & 1); i++)
 		in(0x60);
-	kbdwait();
+	if (kbdwait() < 0)
+		return -1;
 	out(0x64, 0x20);
 	int cfg = kbdbyte();
-	if (cfg < 0)
-		panic("i8042 configuration");
-	kbdwait();
+	if (cfg < 0 || cfg == 0xff)
+		return -1;
+	if (kbdwait() < 0)
+		return -1;
 	out(0x64, 0x60);
-	kbdwait();
+	if (kbdwait() < 0)
+		return -1;
 	out(0x60, (cfg | 0x41) & ~0x10);
-	kbdwait();
+	if (kbdwait() < 0)
+		return -1;
 	out(0x64, 0xae);
-	kbdwait();
+	if (kbdwait() < 0)
+		return -1;
 	out(0x60, 0xf4);
 	if (kbdbyte() != 0xfa)
-		panic("keyboard enable");
+		return -1;
+	return 0;
 }
 
 int hasmouse;
 static int super;
 #define MOUSEQ 128u
 static struct mouse_event mouseq[MOUSEQ];static unsigned mr,mw;
-static int mousecmd(int c){kbdwait();out(0x64,0xd4);kbdwait();out(0x60,c);return kbdbyte()==0xfa;}
+static int mousecmd(int c){if(kbdwait()<0)return 0;out(0x64,0xd4);if(kbdwait()<0)return 0;out(0x60,c);return kbdbyte()==0xfa;}
 static void mouseinit(void){
- kbdwait();out(0x64,0xa8);kbdwait();out(0x64,0x20);int cfg=kbdbyte();if(cfg<0)return;
- kbdwait();out(0x64,0x60);kbdwait();out(0x60,(cfg|2)&~32);
+ if(!kbd_available)return;
+ if(kbdwait()<0)return;out(0x64,0xa8);if(kbdwait()<0)return;out(0x64,0x20);int cfg=kbdbyte();if(cfg<0)return;
+ if(kbdwait()<0)return;out(0x64,0x60);if(kbdwait()<0)return;out(0x60,(cfg|2)&~32);
  if(!mousecmd(0xf6))return;
  /* Optional 200 Hz reporting; unsupported rates retain device defaults. */
  if(mousecmd(0xf3))mousecmd(200);
@@ -301,7 +313,11 @@ void hw(void)
 	out(0x3fc, 11);
 	out(0x3ff, 0x5a);
 	serial_available = in(0x3ff) == 0x5a;
-	keyboard();mouseinit();
+	kbd_available = in(0x64) != 0xff;
+	if (kbd_available && keyboard() < 0)
+		kbd_available = 0;
+	if (kbd_available)
+		mouseinit();
 	for (int i = 0; i < 2000; i++)
 		screen[i] = 0x720;
 	uint a = (uint)tss;
@@ -416,6 +432,7 @@ static void keybyte(int k)
 /* Drain available bytes from both ports; each IRQ may cover multiple bytes.
  * Bound work so a broken controller cannot monopolize the kernel. */
 void keyirq(void){
+ if(!kbd_available)return;
  for(int i=0;i<32;i++){
   int status=in(0x64);if(!(status&1))break;
   int b=in(0x60);

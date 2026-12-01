@@ -1,6 +1,8 @@
 #include "k.h"
-#define SECTORS 4099u
-#define BANK 2049u
+#define MAX_BANK 65537u
+static uint banksectors=2049u;
+#define BANK banksectors
+#define SECTORS (1u+2u*BANK)
 #define CAPACITY ((BANK-1)*512)
 struct header {
 	uint magic, gen, bytes, hash, check;
@@ -57,7 +59,7 @@ static int block(uint lba, int wr)
 {
 	if (lba >= SECTORS || lba >= capacity)
 		return -1;
-	out(0x1f6, 0xe0);
+	out(0x1f6, 0xe0 | ((lba>>24)&15));
 	delay();
 	out(0x1f2, 1);
 	out(0x1f3, lba);
@@ -157,14 +159,16 @@ int storageinit(void)
 	words(sector.b, 0);
 	capacity = sector.w[30];
 	state = "unrecognized";
-	if (capacity != SECTORS || block(0, 0) < 0)
+	if (capacity < 4099u || capacity > 1u+2u*MAX_BANK || block(0, 0) < 0)
 		return 0;
 	const char ident[] = "MINIXEL HOME SNAPSHOT 1";
 	for (uint i = 0; i < sizeof(ident); i++)
 		if (sector.b[i] != ident[i])
 			return 0;
-	if (sector.w[8] != SECTORS || sector.w[9] != BANK)
+	uint bank=sector.w[9];
+	if (bank<2049u||bank>MAX_BANK||sector.w[8]!=1u+2u*bank||capacity!=sector.w[8])
 		return 0;
+	banksectors=bank;
 	struct header h[2] = { { 0 } };
 	int valid[2];
 	for (int i = 0; i < 2; i++)

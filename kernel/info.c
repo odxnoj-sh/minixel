@@ -1,7 +1,5 @@
 #include "k.h"
-const char *sysnames[NSYS] =
-    { "", "read", "write", "open", "close", "fork", "exec", "wait", "exit", "getpid", "pipe", "dup",
-"chdir", "getcwd", "stat", "mkdir", "unlink", "link", "readdir", "sleep", "kill", "chmod", "rmdir","sbrk","isatty","ready","rename","jobctl" };
+const char *sysnames[NSYS] = { "", "read", "write", "open", "close", "fork", "exec", "wait", "exit", "getpid", "pipe", "dup", "chdir", "getcwd", "stat", "mkdir", "unlink", "link", "readdir", "sleep", "kill", "chmod", "rmdir", "sbrk", "isatty", "ready", "rename", "jobctl", "lseek", "monoticks", "fstat", "readdirx", "dirrewind", "getppid", "waitx", "getpgid", "getsid", "setpgid", "setsid", "sigsend", "umask", "openmode", "mkdirmode", "getfl", "flock", "sigaction", "sigmask", "sigpending", "sigreturn", "alarm", "poll", "getcred", "setcred", "statx", "fstatx", "chown", "accessx", "ttyget", "ttyset", "ttygetpgrp", "ttysetpgrp", "sigactionx", "getgroups", "setgroups", "seteid", "fctl", "ftruncate", "fchmod", "ptyopen", "ttyname", "ptywin", "symlink", "readlink", "lstatx", "atop" };
 void word(struct buf *b, const char *s)
 {
 	while (*s && b->n < b->cap)
@@ -116,31 +114,35 @@ int info(int id, int pid, char *s, int cap)
 		if (id == 0 || id == 1) {
 			field(b, "pid", pid);
 			field(b, "ppid", p->parent);
+			field(b, "pgid", p->pgid);
+			field(b, "sid", p->sid);
+			field(b, "uid", p->uid); field(b, "gid", p->gid);
+            field(b,"ruid",p->ruid);field(b,"rgid",p->rgid);field(b,"suid",p->suid);field(b,"sgid",p->sgid);
 			word(b, "name ");
 			word(b, p->name);
 			word(b, "\nstate ");
 			word(b,
 			     p->state == RUN ? "runnable" : p->state ==
-			     BLOCK ? "blocked" : "zombie");
+			     BLOCK ? "blocked" : p->state==STOPPED ? "stopped" : "zombie");
 			word(b, "\n");
 			field(b, "cpu_ticks", p->ticks);
 			field(b, "switches", p->switches);
 			uint pages = 0;
 			if (p->pt)
-				for (int i = 0; i < 1024; i++)
-					pages += !!p->pt[i];
+				for (int i = 0; i < USER_PAGES; i++)
+					pages += !!userpte(p,i);
 			field(b, "mapped_bytes", pages * PAGE);
 		}
 		if (id == 2 && p->pt) {
-			for (int i = 0; i < 1024;) {
-				uint flags = p->pt[i] & 7;
+			for (int i = 0; i < USER_PAGES;) {
+				uint flags = userpte(p,i) & 7;
 				if (!flags) {
 					i++;
 					continue;
 				}
 				hexaddr(b, BASE + i * PAGE);
 				word(b, " ");
-				while (i < 1024 && (p->pt[i] & 7) == flags)
+				while (i < USER_PAGES && (userpte(p,i) & 7) == flags)
 					i++;
 				hexaddr(b, BASE + i * PAGE);
 				word(b, flags & 2 ? " rw user\n" : " r user\n");
@@ -197,7 +199,7 @@ int info(int id, int pid, char *s, int cap)
  case 22:{uint bytes=0,pages=0;for(int j=0;j<NP;j++)if(procs[j].pd){uint n=procs[j].brkend-procs[j].brkbase;bytes+=n;pages+=(n+PAGE-1)/PAGE;}field(b,"user_break_bytes",bytes);field(b,"user_heap_pages",pages);break;}
  case 16:{uint live=0;for(int j=0;j<NP;j++)live+=!!procs[j].state;field(b,"processes",live);}field(b,"process_slots",NP);field(b,"per_process_fds",NF);field(b,"open_descriptions",NOPEN);field(b,"pipe_capacity_bytes",PAGE);field(b,"managed_frames",limit);fsstats(b);break;
 	case 17: break; /* reserved index */
-	case 18:word(b,"uid 0\ngid 0\nuser root\n");break;
+	case 18:field(b,"uid",cur?cur->uid:0);field(b,"gid",cur?cur->gid:0);if(!cur||!cur->uid)word(b,"user root\n");break;
 	case 8:
 		field(b,"scheduling_decisions",schedules);		field(b, "switches", switches);
 		field(b, "ticks", ticks);
@@ -213,7 +215,9 @@ int info(int id, int pid, char *s, int cap)
 			field(b, sysnames[i], calls[i]);
 		break;
 	case 11:
-		word(b, "cons vga-serial\nkbd i8042\nnull discard\nzero fill\n");
+		word(b, "cons vga-serial\n");
+		word(b, kbd_available ? "kbd i8042\n" : "kbd unavailable\n");
+		word(b, "null discard\nzero fill\n");
 		word(b, serial_available ? "serial com1\n" : "serial unavailable\n");
 		if(hasfb)word(b,"fb bochs-vga\n");if(hasmouse)word(b,"mouse i8042\n");
 		if (mounted)

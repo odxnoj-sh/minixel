@@ -57,3 +57,10 @@ Manual kernel panic verified under KVM.
 Development cleanup (not a release)
 Networking removed; config-based WM, bounded rm and rename-based mv/cp.
 Guest validation pending.
+
+ABI 74 non-network hardening checkpoint (2026-12-01, not a release)
+Source: minixel-abi74-current.tar.gz. 25 default and 98 isolated MCC-built
+sbase commands, selected Picolibc sources, staged miniz CLI. Native QEMU
+PASS in the uploaded log predates this checkpoint. Host integration and
+focused regression tests passed; updated guest acceptance is not verified.
+See DEVELOPMENT-ABI74 for exact scope, fixes, limits and required native gate.

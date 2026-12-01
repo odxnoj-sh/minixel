@@ -3,7 +3,7 @@
 #define STAGES 12
 struct token {
 	char *s;
-	int op;
+	int op, fd, source;
 };
 static char pool[3072], vars[20][128], *environment[21];
 static unsigned char pattern[sizeof(pool)];
@@ -64,17 +64,33 @@ static int tokens(char **src, struct token *t, int *end)
 		}
 		if (n >= WORDS)
 			return -1;
-		if (operator(*s)) {
-			int op = *s++;
-			if (op == '&')
-				return -1;
-			if (op == '>' && *s == '>') {
-				op = 'A';
-				s++;
-			}
-			t[n++] = (struct token) { 0, op };
-			continue;
-		}
+        /* An unquoted adjacent IO number is syntax, not an argument.
+         * Support standard descriptors only; reject larger IO numbers. */
+        int fd = -1;
+        char *q = s;
+        while (*q >= '0' && *q <= '9') q++;
+        if (q != s && (*q == '<' || *q == '>')) {
+            if (q != s + 1 || *s > '2') return -1;
+            fd = *s - '0';
+            s = q;
+        }
+        if (operator(*s)) {
+            int op = *s++, source = -1;
+            if (op == '&') return -1;
+            if (op == '<' || op == '>') {
+                if (fd < 0) fd = op == '<' ? 0 : 1;
+                if (op == '>' && *s == '>') { op = 'A'; s++; }
+                else if (*s == '&') {
+                    s++;
+                    if (*s < '0' || *s > '2') return -1;
+                    source = *s++ - '0';
+                    if (*s && *s != ' ' && *s != '\t' && !operator(*s)) return -1;
+                    op = 'D';
+                }
+            }
+            t[n++] = (struct token) { 0, op, fd, source };
+            continue;
+        }
 		t[n++] = (struct token) { d, 0 };
 		int quote = 0;
 		while (*s && (quote || (*s != ' ' && *s != '\t' && !operator(*s)))) {
@@ -141,8 +157,8 @@ static int tokens(char **src, struct token *t, int *end)
 }
 
 struct cmd {
-	char *av[97], *in, *out;
-	int append;
+	char *av[97];
+	int first, nr;
 };
 static int builtin(char **v)
 {
@@ -159,23 +175,25 @@ static int builtin(char **v)
 	return -1;
 }
 
-static int redir(struct cmd *c)
+struct redirect { char *path; int op, fd, source; };
+static int redir(struct cmd *c, struct redirect *r)
 {
-	for (int j = 0; j < 2; j++) {
-		char *p = j ? c->out : c->in;
-		if (p) {
-			int f = open(p, j ? WR | CREATE | (c->append ? APPEND : TRUNC) : RD);
-			if (f < 0)
-				return -1;
-			if (f != j) {
-				int r = dup(f, j);
-				close(f);
-				if (r < 0)
-					return -1;
-			}
-		}
-	}
-	return 0;
+    for (int i = c->first; i < c->first + c->nr; i++) {
+        int j = r[i].fd;
+        if (r[i].op == 'D') {
+            if (dup(r[i].source, j) < 0) return -1;
+            continue;
+        }
+        int f = open(r[i].path, r[i].op == '<' ? RD :
+                     WR | CREATE | (r[i].op == 'A' ? APPEND : TRUNC));
+        if (f < 0) return -1;
+        if (f != j) {
+            int rc = dup(f, j);
+            close(f);
+            if (rc < 0) return -1;
+        }
+    }
+    return 0;
 }
 
 static char paths[8192];static int pathused;
@@ -208,7 +226,8 @@ static int globword(char **av,int *argc,char *s){
 static int pipeline(struct token *t, int n)
 {
 	struct cmd cmds[STAGES] = { 0 };
-	int k = 0, a = 0;pathused=0;
+	struct redirect redirects[WORDS];
+	int k = 0, a = 0, nr = 0;pathused=0;
 	for (int i = 0; i < n; i++) {
 		struct cmd *c = cmds + k;
 		if (!t[i].op) {
@@ -218,25 +237,25 @@ static int pipeline(struct token *t, int n)
 				return 2;
 			a = 0;
 		} else {
-			int op = t[i].op;
-			if (++i == n || t[i].op)
-				return 2;
-			if (op == '<')
-				c->in = t[i].s;
-			else {
-				c->out = t[i].s;
-				c->append = op == 'A';
-			}
+            struct token op = t[i];
+            char *path = 0;
+            if (op.op != 'D') {
+                if (++i == n || t[i].op) return 2;
+                path = t[i].s;
+            }
+            if (!c->nr) c->first = nr;
+            redirects[nr++] = (struct redirect){path, op.op, op.fd, op.source};
+            c->nr++;
 		}
 	}
 	if (!a)
 		return 2;
 	if (!k && (eq(cmds->av[0], "cd") || eq(cmds->av[0], "exit") || eq(cmds->av[0], "export"))) {
-		int save[2] = { dup(0, -1), dup(1, -1) };
+		int save[3] = { dup(0, -1), dup(1, -1), dup(2, -1) };
 		int r = 1;
-		if (save[0] >= 0 && save[1] >= 0 && redir(cmds) == 0)
+		if (save[0] >= 0 && save[1] >= 0 && save[2] >= 0 && redir(cmds, redirects) == 0)
 			r = builtin(cmds->av);
-		for (int i = 0; i < 2; i++)
+		for (int i = 0; i < 3; i++)
 			if (save[i] >= 0) {
 				dup(save[i], i);
 				close(save[i]);
@@ -266,7 +285,7 @@ static int pipeline(struct token *t, int n)
 					close(pp[1]);
 				}
 			}
-			if (redir(cmds + i) < 0) {
+			if (redir(cmds + i, redirects) < 0) {
 				put(2, "redirection failed\n");
 				exit(1);
 			}

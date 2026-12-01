@@ -106,8 +106,25 @@ def foreground_interrupt():
     expect(g.prompt(),'^C\n')
     expect(g.cmd('echo $?'),'130\n')
 
+def installed_bin_names():
+    # Ask make for the explicit manifest used by the root-image recipe,
+    # rather than enumerating potentially stale build/bin artifacts.
+    args = ['make', '-s', '--no-print-directory']
+    config = Path('build/mxbase-config')
+    if config.is_file():
+        mode = config.read_text().strip()
+        if mode not in ('0', '1'):
+            raise ValueError('invalid built sbase mode: ' + repr(mode))
+        args.append('SBASE_DEFAULT=' + mode)
+    args += ['--eval', '.PHONY: mx-test-manifest\nmx-test-manifest:\n\t@printf "%s\\n" $(BINS) $(EXTRABINS) $(SBASE_BINS)', 'mx-test-manifest']
+    paths = [Path(p) for p in subprocess.check_output(args, text=True).splitlines() if p]
+    paths += [p for p in Path('root/bin').glob('*') if p.is_file()]
+    names = [p.name for p in paths]
+    assert names and len(names) == len(set(names)), ('invalid executable manifest', names)
+    return set(names)
+
 def namespace():
-    for path,names in [('/',('bin','dev','etc','home','kern','proc','tmp','usr')),('/bin',tuple(p.name for p in Path('build/bin').iterdir())),('/dev',('cons','null','zero','kbd','serial','fb','mouse','vga')),('/kern',('arch','boot','cpu','devices','files','frames','hostname','interrupts','memory','scheduler','storage','syscalls','trace','tracectl','uptime','version','power','rtc','heap','identity','limits','tracesummary'))]:
+    for path,names in [('/',('bin','dev','etc','home','kern','proc','tmp','usr')),('/bin',installed_bin_names()),('/dev',('cons','null','zero','kbd','serial','fb','mouse','vga','pts')),('/kern',('arch','boot','cpu','devices','files','frames','hostname','interrupts','memory','scheduler','storage','syscalls','trace','tracectl','uptime','version','power','rtc','heap','identity','limits','tracesummary'))]:
         expect(set(g.cmd('ls '+path).splitlines()),set(names))
     procs=g.cmd('ls /proc').splitlines()
     assert '1' in procs and '2' in procs and len(procs)==3
@@ -155,7 +172,7 @@ def core_stress():
 
 def tracing():
     t=g.cmd('trace -r /bin/ls /');includes(t,'bin\n','syscall_enter readdir','syscall_exit readdir 1 ','syscall_exit readdir 0 ',' exec ',' exit ')
-    t=g.cmd('trace -r /bin/ls /missing');includes(t,'syscall_exit stat -1 ')
+    t=g.cmd('trace -r /bin/ls /missing');includes(t,'syscall_exit stat -2 ')
 def text():
     expect(g.cmd("printf 'b\\na\\na\\n' > /tmp/lines; sort /tmp/lines | uniq"),'a\nb\n')
     expect(g.cmd('grep -n a /tmp/lines | tail -n 1'),'3:a\n')
@@ -166,8 +183,18 @@ def text():
     expect(g.cmd('cat /tmp/output | od'),'7a 0a \n')
     files=' '.join(f'/tmp/tee-{i}' for i in range(21))
     expect(g.cmd(f"printf 'payload\\n' | tee {files}; echo $?; cat /tmp/tee-0 /tmp/tee-20"),'payload\n0\npayload\npayload\n')
-    files=' '.join(f'/tmp/tee2-{i}' for i in range(22))
-    expect(g.cmd(f"printf 'payload\\n' | tee {files}; echo $?; test -e /tmp/tee2-0 || echo absent"),'1\nabsent\n')
+    # Upstream tee opens every destination until the kernel's NF limit is
+    # reached, reports failures, keeps writing to the descriptors it did
+    # open, and exits 1.  Use 40 names so the 32-fd limit is definitely
+    # exceeded instead of assuming a small implementation-specific cap.
+    files=' '.join(f'/tmp/tee2-{i}' for i in range(40))
+    out=g.cmd(f"printf 'payload\\n' | tee {files}; echo $?; cat /tmp/tee2-0")
+    includes(out,'tee: open /tmp/tee2-29: Too many open files\n',
+                'tee: open /tmp/tee2-39: Too many open files\n')
+    if 'tee: open /tmp/tee2-0:' in out or 'tee: open /tmp/tee2-28:' in out:
+        raise AssertionError(f'early tee descriptor failed: {out!r}')
+    if not out.endswith('payload\n1\npayload\n'):
+        raise AssertionError(f'missing tee payload/status/content: {out!r}')
 def documented():
     out = g.cmd('help')
     includes(out,
@@ -186,7 +213,7 @@ def documented():
         else:
             commands.extend(line.split())
 
-    installed = {p.name for p in Path('build/bin').iterdir()}
+    installed = installed_bin_names()
     manuals = {p.name for p in Path('root/usr/share/man').iterdir()}
 
     expected = {
@@ -236,6 +263,15 @@ def shell():
     expect(g.cmd('export MINIX=works; echo "$MINIX"\'!\'; false && echo bad; false || true; echo $?'),'works!\n0\n')
     expect(g.cmd("echo 'echo \"$MINIX\"' >/tmp/script; sh /tmp/script"),'works\n')
     expect(g.cmd('export PATH=/tmp; echo hidden; /bin/echo $?'),'echo: cannot execute\n127\n');expect(g.cmd('export PATH=/bin'),'')
+    expect(g.cmd('missing-command 2>/tmp/err; echo $?; cat /tmp/err'), '127\nmissing-command: cannot execute\n')
+    expect(g.cmd('missing-command 2>&1 | cat'), 'missing-command: cannot execute\n')
+    expect(g.cmd('missing-command >/tmp/both 2>&1; cat /tmp/both'), 'missing-command: cannot execute\n')
+    expect(g.cmd('missing-command 2>&1 >/tmp/onlyout; cat /tmp/onlyout'), 'missing-command: cannot execute\n')
+    expect(g.cmd('echo hi >/tmp/first >/tmp/second; wc -c /tmp/first; cat /tmp/second'), '0 /tmp/first\nhi\n')
+    expect(g.cmd('echo 2 >/tmp/arg; cat /tmp/arg'), '2\n')
+    expect(g.cmd('echo "2">/tmp/quoted; cat /tmp/quoted'), '2\n')
+    expect(g.cmd('echo hi 9>/tmp/unsupported; echo $?'), '')  # syntax error aborts this command line
+    expect(g.cmd('echo $?'), '2\n')
 def persist():
     disk=Path(tmp)/'home.img';shutil.copyfile('dist/minixel.img',disk)
     with Guest(tmp,8,disk) as vm:
@@ -293,7 +329,7 @@ try:
             test('process self and RTC',lambda:includes(g.cmd('cat /proc/self/maps; date'),'0x40000000','-'))
         from wmtest import graphical, resolutions
         with tempfile.TemporaryDirectory(dir='build') as graphics_tmp:
-            test('3 MiB: framebuffer, PS/2 input, master-stack tiling, Super shortcuts, maximize, minimize, close, shell, scrolling and resource cleanup',lambda:graphical(Guest,graphics_tmp,3,'dist/screenshots'))
+            test('8 MiB: framebuffer, PS/2 input, master-stack tiling, Super shortcuts, maximize, minimize, close, shell, scrolling and resource cleanup',lambda:graphical(Guest,graphics_tmp,8,'dist/screenshots'))
         with tempfile.TemporaryDirectory(dir='build') as graphics_tmp:
             test('8 MiB: four tiled msh windows and cleanup',lambda:graphical(Guest,graphics_tmp,8,'dist/screenshots'))
         with tempfile.TemporaryDirectory(dir='build') as mode_tmp:

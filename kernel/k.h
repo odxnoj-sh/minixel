@@ -1,19 +1,41 @@
 #include "abi.h"
 #define PAGE 4096u
 #define BASE 0x40000000u
-#define TOP (BASE+0x400000u)
-#define NP 24
-#define NF 24
-#define NOPEN 128
+#define TOP (BASE+0x04000000u)
+#define USER_PAGES ((TOP-BASE)/PAGE)
+#define NP 48
+#define NF 32
+#define NOPEN 256
 #define MAXARG 96
 #define MAXSTR 128
 #define PATH 192
 struct frame {
 	uint edi, esi, ebp, sp, ebx, edx, ecx, eax, gs, fs, es, ds, vector, error, eip, cs, flags, esp, ss;
 };
-enum { UNUSED, RUN, BLOCK, ZOMBIE };
+enum { UNUSED, RUN, BLOCK, ZOMBIE, STOPPED };
+#define SIGDEPTH 4
+#define SIGCOUNT 32
+#define NGROUPS 16
+#define SA_RESTART_K 1u
+#define SA_NODEFER_K 2u
+#define SA_RESETHAND_K 4u
+struct sigaction_k { uint handler, mask, restorer; };
+struct sigcontext_k { struct frame frame; uint mask; uchar fp[512] __attribute__((aligned(16))); };
 struct proc {
 	int pid, parent, state, status, cwd, fd[NF], wakeio, retrying;
+	int pgid, sid, waitstatus, didexec, stopped_from, jobevent;
+	uint cloexec; /* per-descriptor flags, NF <= 32 */
+    uint umask, uid, gid; /* effective identities */
+    uint ruid, rgid, suid, sgid, ngroups, groups[NGROUPS];
+    uint sigmask, sigpending, sigdepth, alarm_at;
+    int alarm_active, poll_active, poll_timed;
+    uint poll_until;
+    /* Per-syscall noncanonical PTY read timer, never inherited by fork. */
+    int tty_read_active, tty_read_file;
+    uint tty_read_count, tty_read_until;
+    struct sigaction_k sigaction[SIGCOUNT];
+    uint sigflags[SIGCOUNT];
+    struct sigcontext_k sigcontext[SIGDEPTH];
 	uint brkbase, brkend;
 	int session, jobactive, cancelled, consolejob;
 	uint ticks, switches, wake, *pd, *pt;
@@ -50,7 +72,7 @@ int eq(const char *, const char *);
 void copy(char *, const char *, int);
 void panic(const char *) __attribute__((noreturn));
 void panictrap(const struct frame *) __attribute__((noreturn));
-extern int serial_available;
+extern int serial_available, kbd_available;
 void console(int, int);
 void vgaconsole(int);
 int input(int);
@@ -63,11 +85,13 @@ void activate(struct proc *);
 int space(struct proc *);
 void drop(struct proc *);
 int map(struct proc *, uint, int);
+uint userpte(struct proc *, uint);
 int valid(uint, uint, int);
 int ustr(uint, char *, int);
 void fsinit(void);
 void inherit(struct proc *, struct proc *);
 void closeall(struct proc *);
+void closeexec(struct proc *);
 int fsop(int, uint, uint, uint);
 int lookup(const char *);
 int contents(int, uint, void *, uint);
@@ -78,6 +102,10 @@ void enter(struct frame *) __attribute__((noreturn));
 void wakeio(void);
 void keyirq(void);
 int retry(void);
+void ttysignal(int,int);
+void ttysignal_session(int,int,int);
+void ptysessionexit(struct proc *);
+void pipesignal(void);
 void event(int, uint, uint, uint, uint);
 int info(int, int, char *, int);
 int control(const char *, int);

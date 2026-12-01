@@ -1,0 +1,21 @@
+Experimental miniz 3.0.2 port candidate. Upstream source is not bundled.
+Fetch the exact tag with git, or pass its checked-out source path to the
+build script. ZIP/PNG-related public compatibility aliases, time and stdio
+are disabled where upstream feature flags allow. The frontend uses zlib
+streams, not ZIP archives or gzip files. Input/output sizes are deliberately
+bounded. The port does not overwrite existing output files.
+
+Long identifier adaptation is performed on an isolated build copy; the
+upstream tree and MINIXEL compiler are not modified. All target objects
+must be compiled and linked by MCC; no GCC fallback is permitted.
+
+The actual upstream miniz compilation has not been verified in the
+assistant's container (source archive downloads blocked). The build tool
+reports per-translation-unit failures and never stages failed builds.
+
+This CLI-only build omits three optional tinfl convenience functions which
+put a large decoder state on the stack (the core streaming decoder remains).
+The source build includes the actual miniz compressor and inflater, not a
+replacement compression algorithm. The build gates staging on a small
+machine-code test and Python zlib interoperability test, if compilation
+succeeds. Full-size CLI and actual guest tests remain separate.

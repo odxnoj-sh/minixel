@@ -1,0 +1,65 @@
+MINIXEL ABI 74 — non-network hardening checkpoint (2026-12-01)
+
+Scope
+-----
+Based on minixel-abi74-current.tar.gz (the actual OpenCode working tree).
+Syscall IDs 1–29 and 30–74 are unchanged. Networking remains excluded.
+The WM, fonts, wallpaper, root data and persistent /home disk are untouched.
+No public release or Git push has been made.
+
+Upstream integration
+--------------------
+sbase c546c3a5724c81cee9a11d816a38ccdf17472129: 186 pristine source files,
+25 default utilities, 98 separately built non-network commands. Glue is
+recorded separately; rev/od changes and notices are hashed. bc is excluded
+(no generated bc.c or yacc); tftp is excluded (networking).
+Picolibc ef746a4b07128a243c6ba0980fd518abac901678: 27 selected source files;
+not a full Picolibc runtime/libm port. Full copyright inventory and the
+applicable guest notices are retained separately. The earlier compile audit
+(2374 total, 181 compiled, 1609 failed, 584 other-architecture) is not a
+conformance test. The staged miniz CLI is retained; its full upstream source
+and pinned commit are missing from this upload, so it has not been rebuilt.
+
+This checkpoint
+---------------
+* od: consume width suffixes, validate width, avoid signed-shift overflow,
+  zero-pad hex/octal and sign extend signed decimal fields.
+* Shell: ordered standard fd redirection, 0<, 1>, 2>, 2>>, 2>&1, <&0;
+  descriptors above 2, descriptor closing and full POSIX grammar are not
+  implemented. Quoted or separated IO numbers remain ordinary arguments.
+* libc: bound nanosleep before scaling, handle EINTR remaining time with
+  wrap-safe tick subtraction, match clock_getres to the actual RTC and PIT
+  resolution, report the 32 MiB file bound, validate setrlimit(NULL), and
+  route chmodat through fchmodat.
+* Stronger host-model and native smoke assertions: exact od output, known
+  MD5/SHA-1/SHA-256 digests, ARG_MAX, reverse output and error paths.
+* Integration gate builds all sbase commands, executes the model suite,
+  restores normal ISO even on a failed smoke test, runs baseline/default
+  guest tests, the existing acceptance groups and RAM probes. Optional
+  omissions are explicitly labelled partial. No native result is assumed.
+* Source package now includes ABI and capacity documentation.
+
+Verification
+------------
+The uploaded OpenCode transcript reports a prior native smoke PASS and
+30 acceptance groups PASS for its pre-checkpoint image. Those results are
+not transferable to this changed image.
+In this environment: initial clean build PASS; ABI mapping PASS; host-only
+integration invocation RC=0; 98 command compile/link and 66 non-default
+host-model cases PASS. The host-only invocation began before the last shell
+and timer changes, so those changes were verified with separate focused
+host tests and the normal image was rebuilt with the latest SDK.
+No QEMU executable was available. Apt installation failed due to DNS.
+The updated native tests and RAM matrix are not executed here. See supplied
+validation logs for scope and exact build/test outcomes.
+
+Outstanding (not a completed non-network release)
+--------------------------------------------------
+Persistent inode timestamps and timestamp setters; named FIFOs and mknod;
+chroot, hostname setting, priorities and child CPU accounting; remaining
+POSIX shell semantics; complete libc/libm and compiler conformance;
+miniz source provenance and fresh rebuild; native verification and measured
+minimum RAM. Unsupported operations continue to fail explicitly rather than
+pretend success. Keep /home snapshots backed up: extended metadata may not
+be readable by old kernels. Do not change syscall layouts or add networking
+without a separate reviewed change.

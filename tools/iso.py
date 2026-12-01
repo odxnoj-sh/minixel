@@ -3,8 +3,8 @@ boot, kernel, dest = map(pathlib.Path, sys.argv[1:])
 block = 2048
 payload = kernel.read_bytes()
 n = (len(payload)+2047)//2048
-if not 0 < n <= 250 or not 0 < boot.stat().st_size <= block:
-    raise ValueError("boot loader or kernel exceeds BIOS staging limits")
+if not 0 < n <= 8192 or not 0 < boot.stat().st_size <= block:
+    raise ValueError("boot loader exceeds 2 KiB or kernel exceeds 16 MiB (or is empty)")
 iso = bytearray((24+n)*block)
 def put(sec, off, data):
     i = sec*block+off

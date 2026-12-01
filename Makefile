@@ -30,7 +30,7 @@ dist/kernel.elf: dist/kernel.debug.elf
 build/kernel.bin: dist/kernel.elf | build
 	objcopy -O binary $< $@
 build/boot.bin: kernel/boot.S build/kernel.bin
-	n=$$(wc -c < build/kernel.bin); $(CC) -m32 -x assembler-with-cpp -DKBLOCKS=$$(((n+2047)/2048)) -DKWORDS=$$(((n+3)/4)) -c $< -o build/boot.o
+	n=$$(wc -c < build/kernel.bin); end=$$(nm dist/kernel.debug.elf | awk '$$3=="bend" {print "0x"$$1}'); test -n "$$end" && $(CC) -m32 -x assembler-with-cpp -DKBLOCKS=$$(((n+2047)/2048)) -DKEND=$$end -c $< -o build/boot.o
 	$(LD) -m elf_i386 -Ttext 0x7c00 --oformat binary build/boot.o -o $@
 dist/minixel.iso: build/boot.bin build/kernel.bin tools/iso.py
 	python3 tools/iso.py build/boot.bin build/kernel.bin $@.new
@@ -55,10 +55,18 @@ build/vectors.o: tools/vectors.py | build
 build/root.o: build/root
 	$(LD) -m elf_i386 -r -b binary $< -o $@
 PROGRAMS=panic mcc wm help whoami id clear tty man more date time shutdown reboot yes strings ed sync check init sh ls cat echo pwd mkdir rmdir rm cp mv ln uname ps kill sleep uptime env true false test grep wc head tail sort uniq cut tr tee find stat du df od cmp touch chmod mem trace fetch basename dirname printf
+# MINIXEL sbase default selection
+SBASE_DEFAULT ?= 1
+SBASE_COMMANDS = cat cmp head uniq echo true false basename dirname sleep pwd printenv unlink link rmdir yes tty env tee comm grep wc split sponge seq
+ifeq ($(SBASE_DEFAULT),1)
+PROGRAMS := $(filter-out $(SBASE_COMMANDS),$(PROGRAMS))
+SBASE_BINS = $(addprefix build/sbase/,$(SBASE_COMMANDS))
+endif
+
 BINS=$(addprefix build/bin/,$(PROGRAMS))
 build/root: $(BINS) tools/root.py Makefile $(shell find root -type f -o -type d)
 	rm -f build/bin/welcome
-	python3 tools/root.py $@ $(BINS) $(EXTRABINS)
+	python3 tools/root.py $@ $(BINS) $(EXTRABINS) $(SBASE_BINS)
 build/bin:
 	mkdir -p $@
 build/u-%.o: user/%.c user/u.h abi.h | build
@@ -84,7 +92,10 @@ size: all
 	python3 tools/size.py
 test: all
 	python3 tools/test.py
-SOURCEFILES=$(wildcard kernel/* user/* tools/*.py font/*) $(shell find root -type f) Makefile abi.h .gitignore STATUS README
+SOURCEFILES=$(wildcard kernel/* user/* tools/*.py font/*) $(shell find root -type f) Makefile abi.h .gitignore STATUS README README.md DEVELOPMENT-ABI74 KERNEL-CAPACITY $(shell find libc -type f)
+# MINIXEL base port source dependencies
+SOURCEFILES += $(shell find libc ports -type f)
+
 all: dist/minixel-source.tar.gz
 dist/minixel-source.tar.gz: $(SOURCEFILES) | dist
 	python3 tools/package.py
@@ -92,7 +103,18 @@ package: test
 	cd dist && sha256sum minixel.iso minixel-source.tar.gz minixel.img kernel.elf kernel.debug.elf test-results.json > SHA256SUMS
 .PHONY: package
 
+# Optional native smoke build: stage a representative set of non-default
+# upstream sbase commands as /bin/sbase-<name>.  Normal images are unchanged.
+SBASE_SMOKE ?= 0
+SBASE_SMOKE_COMMANDS = cal chmod chown cmp cp cut date dc dd find fold getconf \
+ join ln ls md5sum xargs mkdir mktemp mv nl od paste printf readlink rev sed \
+ sha1sum sha256sum sort strings tail tar test tr tsort uname unexpand \
+ uudecode uuencode which
 EXTRABINS=$(addprefix build/bin/,seq rev nl expand unexpand fold tac cksum which)
+# sbase overrides matching extra utilities
+ifeq ($(SBASE_DEFAULT),1)
+EXTRABINS := $(filter-out $(addprefix build/bin/,$(SBASE_COMMANDS)),$(EXTRABINS))
+endif
 build/root: $(EXTRABINS)
 build/extra-%.o: user/extra.c user/u.h abi.h | build
 	$(CC) $(CFLAGS) -DPROGRAM=u_$* -c $< -o $@
@@ -101,3 +123,44 @@ $(EXTRABINS): build/bin/%: build/extra-%.o build/u-rt.o build/crt.o user/link.ld
 
 build/bin/wm: build/u-wm.o build/u-rt.o build/crt.o build/glyph.o build/consolefont.o user/link.ld | build/bin
 	$(LD) -m elf_i386 -z max-page-size=16 --gc-sections -s -T user/link.ld $(filter %.o,$^) -o $@
+
+# Root archive limit follows the kernel filesystem constants.
+build/root: kernel/fs.c kernel/k.h
+
+# MCC-built default commands; no target GCC fallback.
+ifeq ($(SBASE_DEFAULT),1)
+$(SBASE_BINS) &: user/mcc.c abi.h $(shell find libc ports/sbase -type f) tools/mxports.py tools/mxlibc.py tools/mxlibctest.py tools/mxbase_r2test.py tools/mxbase_moretest.py tools/mxbase_finish_test.py tools/mccemu.py tools/editorcompilertest.py Makefile
+	python3 tools/mxports.py --only sbase --output-dir build/sbase
+build/root: $(SBASE_BINS)
+endif
+
+.PHONY: mxbase-force
+build/mxbase-config: mxbase-force | build
+	@printf '%s\n' '$(SBASE_DEFAULT)' > $@.new
+	@cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+build/root: build/mxbase-config
+
+# Test-only image with /bin/sbase-<name> aliases.  The all-command build is
+# isolated under build/; no plain command names are overwritten.
+ifeq ($(SBASE_SMOKE),1)
+SBASE_SMOKE_BINS = $(addprefix build/sbase-smoke/sbase-,$(SBASE_SMOKE_COMMANDS))
+# Grouped outputs ensure deleting an individual binary invalidates the build.
+SBASE_ALL_NAMES := $(shell python3 -c 'import sys; sys.path.insert(0,"tools"); from mxports import SBASE_ALL; print(" ".join(SBASE_ALL))')
+SBASE_ALL_BINS := $(addprefix build/sbase-all/,$(SBASE_ALL_NAMES))
+.PHONY: sbase-all
+sbase-all: $(SBASE_ALL_BINS)
+$(SBASE_ALL_BINS) &: user/mcc.c abi.h tools/mxports.py tools/mxlibc.py tools/mxlibctest.py tools/mccemu.py tools/editorcompilertest.py $(shell find ports/sbase libc -type f) Makefile | build
+	python3 tools/mxports.py --only sbase --all --output-dir build/sbase-all
+build/sbase-smoke:
+	mkdir -p $@
+build/sbase-smoke/sbase-%: build/sbase-all/% | build/sbase-smoke
+	cp $< $@
+EXTRABINS += $(SBASE_SMOKE_BINS)
+build/root: $(SBASE_SMOKE_BINS)
+endif
+
+.PHONY: mxsmoke-force
+build/smoke-config: mxsmoke-force | build
+	@printf '%s\n' '$(SBASE_SMOKE)' > $@.new
+	@cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+build/root: build/smoke-config

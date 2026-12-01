@@ -1,15 +1,33 @@
 typedef unsigned int uint;
 typedef unsigned short ushort;
 typedef unsigned char uchar;
-enum { READ =
-	    1, WRITE, OPEN, CLOSE, FORK, EXEC, WAIT, EXIT, GETPID, PIPE, DUP, CHDIR, GETCWD, STAT,
-	    MKDIR, UNLINK, LINK, READDIR, SLEEP, KILL, CHMOD, RMDIR, SBRK, ISATTY, READY, RENAME, JOBCTL, NSYS };
-enum { RD = 0, WR = 1, RW = 2, CREATE = 4, TRUNC = 8, APPEND = 16, EXCL = 32 };
+enum { READ = 1, WRITE, OPEN, CLOSE, FORK, EXEC, WAIT, EXIT, GETPID, PIPE, DUP, CHDIR, GETCWD, STAT, MKDIR, UNLINK, LINK, READDIR, SLEEP, KILL, CHMOD, RMDIR, SBRK, ISATTY, READY, RENAME, JOBCTL, LSEEK, MONOTICKS, FSTAT, READDIRX, DIRREWIND, GETPPID, WAITX, GETPGID, GETSID, SETPGID, SETSID, SIGSEND, UMASK, OPENMODE, MKDIRMODE, GETFL, FLOCK, SIGACTION, SIGMASK, SIGPENDING, SIGRETURN, ALARM, POLL, GETCRED, SETCRED, STATX, FSTATX, CHOWN, ACCESSX, TTYGET, TTYSET, TTYGETPGRP, TTYSETPGRP, SIGACTIONX, GETGROUPS, SETGROUPS, SETEID, FCTL, FTRUNCATE, FCHMOD, PTYOPEN, TTYNAME, PTYWIN, SYMLINK, READLINK, LSTATX, ATOP, NSYS };
+enum { RD = 0, WR = 1, RW = 2, CREATE = 4, TRUNC = 8, APPEND = 16, EXCL = 32, NONBLOCK = 64, CLOEXEC = 128 };
 enum { KEY_UP=128,KEY_DOWN,KEY_LEFT,KEY_RIGHT,KEY_HOME,KEY_END,KEY_PGUP,KEY_PGDN,KEY_DEL,KEY_INS, KEY_WM_NEW,KEY_WM_CLOSE,KEY_WM_MIN,KEY_WM_MAX,KEY_WM_NEXT,KEY_WM_PREV,KEY_WM_UP,KEY_WM_DOWN,KEY_WM_LEFT,KEY_WM_RIGHT,KEY_WM_SETTINGS, KEY_WM_RESIZE_UP, KEY_WM_RESIZE_DOWN, KEY_WM_RESIZE_LEFT, KEY_WM_RESIZE_RIGHT, KEY_WM_FLOAT };
-enum { REG = 1, DIR, DEV, INFO, FIFO };
+enum { REG = 1, DIR, DEV, INFO, FIFO, NET, PTY, LNK };
 struct stat {
 	int type, mode, size, links, ino;
 };
+struct mxstatx { struct stat st; uint uid, gid; };
+/* Descriptor-relative path operations. Absolute paths ignore dirfd.
+ * operation is an existing path syscall ID; unused fields must be zero. */
+#define MX_AT_FDCWD (-100)
+#define MX_AT_NOFOLLOW 1u
+#define MX_AT_FOLLOW 2u
+#define MX_AT_EACCESS 4u
+#define MX_AT_DIRECTORY 8u
+struct mxat { int op,dirfd,dirfd2; uint path,b,c,flags; };
+/* Terminal flags, wire ABI. Values 1..8 of lflag remain compatible.
+ * Input/output extensions are currently implemented on pseudo-terminals. */
+enum { MX_IGNCR=1, MX_ICRNL=2, MX_INLCR=4 };
+enum { MX_OPOST=1, MX_ONLCR=2 };
+enum { MX_ECHONL=16, MX_NOFLSH=32 };
+enum { MX_SIGWINCH=28 };
+struct mxtermios { uint iflag,oflag,cflag,lflag; uchar cc[8]; uint ispeed,ospeed; };
+/* Stable poll wire layout: fd (32-bit), events/revents (16-bit). */
+struct mxpollfd { int fd; short events, revents; };
+enum { MPOLLIN=1, MPOLLOUT=4, MPOLLERR=8, MPOLLHUP=16, MPOLLNVAL=32 };
+struct direntx { int ino, type; char name[32]; };
 struct dirent {
 	char name[32];
 };
@@ -28,6 +46,8 @@ struct fbupdate { uint pixels,count; struct fbrect rect[FB_DAMAGE_MAX]; };
 /* Extended mode request, preserving the original fbmode request ABI. */
 #define FB_BANKED 1u
 struct fbconfig { uint width,height,flags; };
+
+struct mxwinsize { ushort rows, cols, xpixels, ypixels; };
 
 /* VGA DAC entries, supplied as RGB888; hardware quantizes to RGB666. */
 #define FB_PALETTE_MAGIC 0x50414c31u

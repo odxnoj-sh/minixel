@@ -156,7 +156,7 @@ struct chunk {uint bytes;int free;struct chunk*next;} __attribute__((aligned(8))
 static struct chunk*heap;
 void *sbrk(int delta){return (void*)S(SBRK,delta,0,0);}
 void *malloc(uint n){
- if(!n||n>0x3ffff0)return 0;n=(n+7)&~7u;struct chunk**link=&heap;
+ if(!n||n>0x3fffff0)return 0;n=(n+7)&~7u;struct chunk**link=&heap;
  while(*link){struct chunk*c=*link;if(c->free&&c->bytes>=n){if(c->bytes>=n+sizeof(*c)+8){struct chunk*t=(void*)((char*)(c+1)+n);*t=(struct chunk){c->bytes-n-sizeof(*c),1,c->next};c->next=t;c->bytes=n;}c->free=0;return c+1;}link=&c->next;}
  struct chunk*c=sbrk(n+sizeof(*c));if(c==(void*)-1)return 0;*c=(struct chunk){n,0,0};*link=c;return c+1;
 }

@@ -1,7 +1,7 @@
 #include "k.h"
-#define FRAMES 16384
+#define FRAMES 65536
 static uchar avail[FRAMES / 8], busy[FRAMES / 8];
-static uint pd[1024] __attribute__((aligned(4096))), pt[16][1024] __attribute__((aligned(4096)));
+static uint pd[1024] __attribute__((aligned(4096))), pt[64][1024] __attribute__((aligned(4096)));
 uint memtotal, usable, used, limit;
 static uint vgapt[1024] __attribute__((aligned(4096)));
 static uint freehint;
@@ -23,29 +23,42 @@ struct region {
 	unsigned long long base, size;
 	uint type;
 } __attribute__((packed));
+static void memscan(struct region *r, int n)
+{
+    limit = 0;
+    memtotal = 0;
+    memset(avail, 0, sizeof(avail));
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < n; i++) {
+            if (!r[i].size || (r[i].type != 1) != pass)
+                continue;
+            unsigned long long end = r[i].base + r[i].size;
+            if (end < r[i].base)
+                panic("bad E820 range");
+            if (r[i].base >= FRAMES * PAGE)
+                continue;
+            uint hi = end > FRAMES * PAGE ? FRAMES * PAGE : (uint)end;
+            uint lo = (uint)r[i].base;
+            uint first = pass ? lo / PAGE : (lo + PAGE - 1) / PAGE;
+            uint last = pass ? (hi + PAGE - 1) / PAGE : hi / PAGE;
+            if (!pass && first < last && last > limit)
+                limit = last;
+            for (uint j = first; j < last; j++)
+                set(avail, j, !pass);
+        }
+    }
+    /* Managed physical span, not installed DIMM capacity. */
+    memtotal = limit * PAGE;
+}
+
 void memory(void)
 {
 	struct region *r = (void *)0x5000;
 	int n = *(volatile ushort *)0x4ffc;
 	if (n < 1 || n > 64)
 		panic("bad E820 entry count");
-	for (int pass = 0; pass < 2; pass++)
-		for (int i = 0; i < n; i++) {
-			if (!r[i].size || (r[i].type != 1) != pass || r[i].base >= FRAMES * PAGE)
-				continue;
-			unsigned long long end = r[i].base + r[i].size;
-			if (end < r[i].base)
-				panic("bad E820 range");
-			uint hi = end > FRAMES * PAGE ? FRAMES * PAGE : (uint)end, lo = r[i].base;
-			if (!pass && hi > limit)
-				limit = hi;
-			uint first = pass ? lo / PAGE : (lo + 4095) / PAGE, last =
-			    pass ? (hi + 4095) / PAGE : hi / PAGE;
-			for (uint j = first; j < last; j++)
-				set(avail, j, !pass);
-		}
-	limit /= PAGE;
-	memtotal = limit * PAGE;
+	memscan(r, n);
+	usable = 0;
 	for (uint i = 0; i < limit; i++) {
 		if (i * PAGE < (uint)bend)
 			set(avail, i, 0);
@@ -69,7 +82,7 @@ void memory(void)
 
 int mapvga(uint physical)
 {
- if((physical&4095u)||physical<0x04000000u||physical>0xffc00000u)return -1;
+ if((physical&4095u)||physical<0x10000000u||physical>0xffc00000u)return -1;
  for(uint i=0;i<1024;i++)vgapt[i]=(physical+i*PAGE)|0x1bu;
  pd[VGA_LFB>>22]=(uint)vgapt|3;
  activate(0); /* Called at boot, before any user address space exists. */
@@ -106,17 +119,40 @@ uint *page(void)
 
 void release(void *p)
 {
-	uint i = (uint)p / PAGE;
-	if (((uint)p & (PAGE-1)) || i >= limit || !bit(avail,i) || !bit(busy, i))
-		panic("bad frame release");
-	set(busy, i, 0);
-	used--;
-	if(i<freehint)freehint=i;
+    uint i = (uint)p / PAGE;
+    if (((uint)p & (PAGE - 1)) || i >= limit || !bit(avail, i) ||
+        !bit(busy, i) || !used)
+        panic("bad frame release");
+    set(busy, i, 0);
+    used--;
+    if (i < freehint)
+        freehint = i;
 }
 
 void activate(struct proc *p)
 {
 	asm volatile ("mov %0,%%cr3"::"r" (p ? p->pd : pd):"memory");
+}
+
+
+/* User page tables are allocated on demand. pt remains the first-table
+ * compatibility marker; all indexed accesses must use userpte(). */
+static uint *userslot(struct proc *p, uint i, int create)
+{
+    if (!p || !p->pd || i >= USER_PAGES) return 0;
+    uint *entry = &p->pd[(BASE >> 22) + i / 1024];
+    if (!(*entry & 1)) {
+        if (!create) return 0;
+        uint *table = page();
+        if (!table) return 0;
+        *entry = (uint)table | 7;
+    }
+    return (uint *)(*entry & ~4095u) + i % 1024;
+}
+uint userpte(struct proc *p, uint i)
+{
+    uint *s = userslot(p, i, 0);
+    return s ? *s : 0;
 }
 
 int space(struct proc *p)
@@ -141,41 +177,43 @@ int space(struct proc *p)
 
 void drop(struct proc *p)
 {
-	if (!p->pd)
-		return;
-	for (int i = 0; i < 1024; i++)
-		if (p->pt[i])
-			release((void *)(p->pt[i] & ~4095u));
-	release(p->pt);
-	release(p->pd);
-	p->pt = p->pd = 0;
+    if (!p->pd) return;
+    for (uint i = 0; i < USER_PAGES / 1024; i++) {
+        uint entry = p->pd[(BASE >> 22) + i];
+        if (!(entry & 1)) continue;
+        uint *table = (uint *)(entry & ~4095u);
+        for (uint j = 0; j < 1024; j++)
+            if (table[j] & 1) release((void *)(table[j] & ~4095u));
+        release(table);
+    }
+    release(p->pd);
+    p->pt = p->pd = 0;
 }
 
 int map(struct proc *p, uint addr, int wr)
 {
-	uint i = (addr - BASE) >> 12;
-	if (!p || !p->pt || (addr & (PAGE - 1)) || i >= 1024 || p->pt[i])
-		return -1;
-	uint *v = page();
-	if (!v)
-		return -1;
-	p->pt[i] = (uint)v | 5 | (wr ? 2 : 0);
-	return 0;
+    if (!p || !p->pd || addr < BASE || addr >= TOP || addr & (PAGE-1)) return -1;
+    uint i = (addr - BASE) / PAGE;
+    if (userpte(p,i)) return -1;
+    uint *v = page();
+    if (!v) return -1;
+    uint *slot = userslot(p,i,1);
+    if (!slot) { release(v); return -1; }
+    *slot = (uint)v | 5 | (wr ? 2 : 0);
+    return 0;
 }
 
 int valid(uint a, uint n, int wr)
 {
-	if (!n)
-		return 1;
-	if (!cur || !cur->pt || a < BASE || a >= TOP || n > TOP - a)
-		return 0;
-	for (uint i = (a - BASE) >> 12; i <= ((a + n - 1 - BASE) >> 12); i++) {
-		uint v = cur->pt[i];
-		if ((v & 5) != 5 || (wr && !(v & 2)))
-			return 0;
-	}
-	return 1;
+    if (!n) return 1;
+    if (!cur || !cur->pd || a < BASE || a >= TOP || n > TOP - a) return 0;
+    for (uint i = (a-BASE)/PAGE; i <= (a+n-1-BASE)/PAGE; i++) {
+        uint v = userpte(cur,i);
+        if ((v & 5) != 5 || (wr && !(v & 2))) return 0;
+    }
+    return 1;
 }
+
 
 int ustr(uint a, char *d, int cap)
 {
@@ -195,14 +233,24 @@ static void invalidate(uint va)
 
 static void unmap(struct proc *p, uint va)
 {
-	uint *pte = &p->pt[(va - BASE) / PAGE];
-	uint old = *pte;
-	if (!(old & 1))
-		panic("unmap missing page");
-	*pte = 0;
-	invalidate(va);
-	release((void *)(old & ~(PAGE - 1)));
+    uint i = (va - BASE) / PAGE;
+    uint *slot = userslot(p,i,0);
+    if (!slot || !(*slot & 1)) panic("unmap missing page");
+    uint old = *slot;
+    *slot = 0;
+    invalidate(va);
+    release((void *)(old & ~4095u));
+    /* Reclaim empty secondary tables; keep the first compatibility table. */
+    if (i >= 1024) {
+        uint *entry = &p->pd[(BASE >> 22) + i/1024];
+        uint *table = (uint *)(*entry & ~4095u);
+        for (uint j = 0; j < 1024; j++) if (table[j]) return;
+        *entry = 0;
+        invalidate(va);
+        release(table);
+    }
 }
+
 
 int grow(int delta)
 {

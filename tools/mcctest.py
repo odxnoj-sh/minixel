@@ -1,7 +1,7 @@
 """Native compiler integration checks, executed in a MINIXEL guest."""
 
 def compiler(g, expect, includes):
-    includes(g.cmd('mcc --version'), 'mcc 0.2')
+    includes(g.cmd('mcc --version'), 'mcc 0.6-experimental')
     lines = [
         'int fact(int n){if(n<=1)return 1;return n*fact(n-1);}',
         'int sub(int a,int b){return a-b;}',
@@ -15,7 +15,7 @@ def compiler(g, expect, includes):
         expect(g.cmd("echo '" + line + "' " + ('>>' if i else '>') + '/tmp/mcc-demo.c'), '')
     expect(g.cmd('mcc /tmp/mcc-demo.c -o /tmp/mcc-demo; echo $?'), '0\n')
     expect(g.cmd('/tmp/mcc-demo; echo $?'), 'hello from mcc\nABCDE\n42\n')
-    expect(g.cmd('mcc /tmp/mcc-demo.c -o /tmp/mcc-demo; echo $?'), 'mcc: output already exists\n1\n')
+    expect(g.cmd('mcc /tmp/mcc-demo.c -o /tmp/mcc-demo; echo $?'), 'mcc: line 8: output already exists\n1\n')
     expect(g.cmd('/tmp/mcc-demo; echo $?'), 'hello from mcc\nABCDE\n42\n')
     expect(g.cmd("echo 'int main(void){return missing;}' >/tmp/mcc-bad.c"), '')
     includes(g.cmd('mcc /tmp/mcc-bad.c -o /tmp/mcc-bad; echo $?'), 'mcc: line 1:', '1\n')

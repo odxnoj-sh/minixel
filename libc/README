@@ -1,0 +1,55 @@
+MINIXEL libc 0.2 (experimental)
+==============================
+Small, static, single-threaded C library for MCC 0.6 r2 / MXO3.
+Original implementation, not a musl port or complete ISO C/POSIX library.
+No host libc is linked into target programs. Existing system utilities
+continue to use user/rt.c. No loader, threading, networking or locale data.
+
+Build from the source root:
+  python3 tools/mxlibc.py --stage --replace-sdk
+  make -j4
+Existing staged SDK files are backed up under local/sdk-backup-*.
+Run host tests: tools/mxlibctest.py, tools/toolchainstress.py (optionally
+--sanitize), tools/toolchainfloat.py. Native: tools/toolchainguesttest.py.
+
+Guest:
+  mcc -I /usr/include -c hello.c -o hello.o
+  mcc --link hello.o /usr/lib/crt0.o /usr/lib/libc.mxa -o hello
+Startup object is required. MCC uses its own calling convention and object
+format, not GCC's va_list or Unix ELF relocatable object ABI.
+
+Compiler r2 accepts reordered options, flat @response files (up to 1023
+arguments after argv[0], 64 KiB response file, 191 bytes per token, double
+quotes/backslash escaping; no nested response), 256 KiB input/preprocessed
+source, 2 MiB output/object/archive, 1 MiB writable data, 2048 functions,
+1024 globals, 32768 relocations, 2048 types and up to 262144 array elements
+subject to byte limits. Local frame remains 4 KiB; stack remains 64 KiB.
+Large code/data/source buffers are heap allocated. Limits are intentionally
+bounded. Output must not already exist. MXO3/MXL1 encoding unchanged.
+
+New libc functionality: strtoll/strtoull/atoll/llabs, strtod/strtof/atof
+(round-to-nearest-even, C locale), printf %f/%e/%g and uppercase variants
+(precision <=4096), string helpers, ungetc (one byte), in-place realloc
+and shrink recovery, batched formatted output, basic IEEE classifications.
+Native lseek provides random access on regular files. Syscall constants
+are generated from abi.h by the installer; if RENAME is missing, rename
+fails with ENOSYS. mx_monoticks exposes the wrapping 100Hz tick count.
+Do not intermix application sbrk and malloc. All existing ABI limitations
+remain; syscall failures still map to EIO unless specifically handled.
+
+Missing: scanf family, %a/%n/positional formatting, full libm, long double,
+setjmp, signals, threads, locale/timezone/calendar completeness and full
+POSIX behavior. stdio reads and raw writes remain unbuffered. The tests
+are not a proof of arbitrary C program correctness. Host differential
+floating tests exercise the actual C conversion/formatting algorithms;
+interpreter tests execute generated instructions under a syscall model;
+only native guest tests validate the complete kernel/ABI interaction.
+
+Partial Picolibc integration: 27 portable string/memory/stdlib functions replace the
+corresponding original routines; see PICOLIBC-NOTICE and source license blocks.
+Native libgen helpers support basename and dirname. These are not a full
+Picolibc ABI, runtime, allocator or stdio port. Test tools/picostringtest.py.
+
+R2 adds the portable string functions, bounded copy/search and aggregate-return
+integer division APIs. See tools/mxbase_r2test.py. The core allocator, stdio,
+libm, OS glue and startup are still MINIXEL, not a full Picolibc port.
