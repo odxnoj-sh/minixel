@@ -9,3 +9,12 @@ local/
 /root/usr/share/custom-wallpaper.ppm
 /root/usr/share/rice-wallpaper.ppm
 /local/nt-console.hex
+test.log
+
+# Local artwork, private logs and generated archives
+/root/usr/share/misc/mascot
+*.log
+*.pyc
+*.qcow2
+*.img
+*.iso

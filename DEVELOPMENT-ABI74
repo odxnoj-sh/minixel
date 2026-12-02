@@ -63,3 +63,194 @@ minimum RAM. Unsupported operations continue to fail explicitly rather than
 pretend success. Keep /home snapshots backed up: extended metadata may not
 be readable by old kernels. Do not change syscall layouts or add networking
 without a separate reviewed change.
+
+ABI 77 follow-up — process accounting and priority (2026-12-01)
+--------------------------------------------------------------
+Based on the ABI 74 checkpoint whose native gate passed on the user's host
+in 624.8 s, with no skipped required tests. That earlier result does not
+certify this new image. All 74 syscall IDs are preserved; 75 GETPRIO,
+76 SETPRIO and 77 CPUTIME append only. Existing snapshot layouts are unchanged.
+
+Priority supports process, process group and real UID selectors. Nice
+values are inherited on fork and survive exec; bounded round-robin timer
+quanta are 1..5 PIT ticks (default 3). Other IRQs may rotate earlier.
+This is deliberately a simple scheduler, not a Linux CFS equivalent.
+Group updates validate permissions before changing any selected process.
+CPU accounting measures sampled user-mode ticks, accumulating reaped
+children (and their reaped descendants) once on wait. 64-bit counts are
+exported as four fixed-width words. times() exposes the existing 32-bit
+clock_t, getrusage() exposes the wider counts; kernel/system time and
+other rusage fields are not separately measured. The library reports zero
+for unmeasured fields. Existing clock() remains the /proc-based interface.
+
+The shell's two known compiler warnings were fixed without changing its
+grammar. Remaining warnings elsewhere are not suppressed. RAM probe
+matrix now includes 5, 7 and 64 MiB; no new RAM results are claimed.
+New tests: mxprioritytest.py (actual host helper and MCC machine-code
+model), mxpriorityguesttest.py (native scheduler, fork and wait accounting,
+negative nice values and permission errors). The new guest test is
+required by the integration gate, but has not been run in this environment.
+Native smoke aliases now also cover sbase nice, renice and time, with
+ordered stderr redirection assertions. These guest checks are pending.
+The host-only integration run completed successfully (including 98 MCC
+ports and 66 model cases). Four additional legacy host suites were run
+separately and added to the gate; three required stale harness fixes
+(STOPPED state, allocator findfree/usable, centralized INVLPG and LNK).
+The 1000 allocation/reclamation cycles, cross-PDE tests, sparse files,
+FPU, RTC and framebuffer helper checks all passed on the host.
+
+Still outstanding: inode timestamps and persistence, FIFO/mknod, chroot,
+hostname setter, additional Picolibc coverage, miniz reproducible source
+build, remaining shell/ABI limitations, per-utility native coverage,
+low-memory and long-run measurements. No final foundation claim.
+
+ABI 79 follow-up — inode times and snapshot metadata (2026-12-01)
+ABI 77 native validation was supplied by the user: full integration gate
+676.0 s, required tests skipped: none; scheduler samples 125/25 and 150
+reaped child ticks. 7 MiB shell and external command probe passed; 6 MiB
+shell started but could not execute external commands. These are ABI 77
+measurements, not ABI 79 measurements.
+
+New syscalls UTIMENS=78, FUTIMENS=79. STATX/FSTATX/LSTATX accept an
+optional timestamp buffer in their formerly-zero third argument; ATOP
+STATX forwards c, ATOP UTIMENS forwards b with optional NOFOLLOW. Legacy
+stat wire sizes are preserved. SDK stat/fstat/lstat/fstatat fill three
+12-byte timespec records. utime/utimes/futimes translate to the native
+setter. Explicit times preserve signed 64-bit seconds and nanoseconds.
+Automatic stamps cover regular file read/write/truncate, namespace
+changes, chmod/chown, directory enumeration and symlink reads. Native
+touch now updates existing files and creates missing files.
+
+Automatic time uses one stable RTC sample (2000..2099, interpreted UTC)
+at boot and nominal 100 Hz PIT ticks. The clock is not resynchronized;
+its epoch accuracy is limited by the RTC and PIT, not 10 ms absolute
+accuracy. No RTC yields zero/unknown automatic timestamps and NOW fails
+with EIO. Existing embedded root files have boot-time stamps, not source
+build times. Older snapshot records restore zero/unknown times.
+
+Snapshots: record type bit 0x4000 marks three mxtime records, after any
+optional UID/GID words and before file data. Old records without the bit
+remain readable; newly written snapshots are not readable by old kernels.
+Save/restore retains metadata on /home descendants, not the /home anchor
+itself. Do not downgrade a disk after writing new records; keep backups.
+The timestamp array adds 36 bytes per inode (36 KiB for 1024 entries).
+
+Actual host kernel test exercises permissions, EFAULT/EINVAL, atomic
+updates, negative and >32-bit seconds, NOW/OMIT, unlinked fd lifetime,
+hardlink identity, and legacy/new snapshot loading. MCC wrapper model
+tests check timestamp wire layout, wrappers and invalid arguments.
+Native guest test compiles the program in MINIXEL, tests automatic stamps,
+explicit times and reboots a disposable snapshot disk. Native smoke now
+includes upstream touch and cp -p. Native results and RAM measurements
+for this checkpoint remain pending.
+
+Not implemented here: named FIFOs/mknod, chroot, hostname setter, further
+Picolibc expansion, reproducible miniz source build and exhaustive native
+sbase coverage. No networking or public release changes.
+
+RAM policy: final integration checks 8, 16 and 32 MiB only. Sub-8 MiB
+optimization is deferred; the optional mxramtest remains available.
+
+ABI 82 follow-up — named FIFO, path root and local identity
+--------------------------------------------------------
+CHROOT=80, MKFIFO=81, HOSTNAME=82 append to ABI 79. Existing IDs preserved.
+Named FIFO inodes are persistent metadata; a single ring page is allocated
+on first open and freed after the last open description closes. Blocking
+opens reserve a descriptor until a peer is present. A matched waiter can
+complete even if the peer closes first. Nonblocking writer open without a
+reader returns ENXIO; read without a writer gives EOF. O_RDWR is supported
+as a MINIXEL extension. Signal interruption cancels pending FIFO opens,
+including under SA_RESTART (open restart is not implemented). Anonymous pipes
+retain their existing ABI. FIFO stream contents are not saved in snapshots.
+FIFO mknod works; arbitrary block/character device node creation is ENOSYS.
+FIFO support includes hardlinks, rename, chmod/chown, timestamps and poll.
+
+Chroot requires effective UID 0 and changes cwd to the selected directory
+immediately. Absolute paths and symlinks use that root, dot-dot stops there,
+relative dirfd paths outside it are rejected, fork inherits it, and root
+inode references are retained until process exit. Existing open descriptors
+still allow their original direct file I/O. This is pathname confinement,
+not a comprehensive sandbox or credential/capability isolation mechanism.
+Kernel namespace protection and snapshot selection use global anchors.
+Hostname is boot-local, 1..64 printable non-space ASCII bytes; setter
+requires effective UID 0. Getter works inside chroot and /kern/hostname
+reflects updates on new opens. It is not networking configuration.
+
+Native guest tests cover blocking FIFO, interruption, O_RDWR, poll, chroot
+inheritance and outside dirfd rejection, hostname permissions, and sbase
+mkfifo/mknod/chroot/hostname. Native tests have not run in the patch author
+container; kernel host harness tests and MCC compile/link checks are separate.
+Miniz source rebuild now checks exact Git HEAD and a clean tracked tree:
+293d4db1b7d0ffee9756d035b9ac6f7431ef8492 (upstream 3.0.2).
+Use mxnonnetgate.py --miniz --miniz-source /path/to/checkout for source rebuild
+and native interoperability. The sealed container cannot fetch that checkout;
+without --miniz-source, existing staged mz is tested but not rebuilt.
+No new networking, Lua, SQLite, package manager, or GUI changes. Remaining
+limits include full Picolibc integration, optional bc (requires yacc),
+all-command exhaustive native coverage, RTC write and resource-limit setters,
+unsupported device nodes and full POSIX conformance. 6 MiB optimization
+is explicitly deferred; required RAM regression is 8/16/32 MiB.
+
+ABI 82 final non-network acceptance candidate
+---------------------------------------------
+No new syscall IDs; ATOP CHOWN accepts MX_AT_EMPTY (16) with an empty
+path and an open descriptor. It checks descriptor and ownership permissions,
+including when the inode no longer has a directory entry. Existing open file
+handles remain usable after chroot; chroot is not a security sandbox.
+
+MCC local static pointer initializers now jump over literal data emitted
+inside a function body. Regression tests compile and execute such tables.
+Local syslog is a bounded append sink (/var/log/messages), not a daemon or
+network facility. The directory is root owned; ordinary users without write
+permission do not have a privileged logging transport. /var/run is volatile.
+
+New math_extra.c implements binary64 exp/expm1/log/log1p/log2/log10/hypot/cbrt
+with independent reference tests, not guaranteed correct rounding or full
+C99 math/fenv conformance. The additional stpcpy/stpncpy/strchrnul portable
+Picolibc adaptations retain pinned original sources, hashes and notices.
+
+All 98 isolated sbase programs are built; production still contains the
+curated 25 replacements. The expanded test ISO contains 73 non-default
+aliases plus cmp; the test uses 128 MiB to accommodate this larger image.
+Representative tests include file permissions and contents, all eight
+hash algorithms, scheduler tools, FIFO/chroot, native make/ed/cron, logging,
+redirection and error handling. Cron checks actual foreground scheduling at
+a minute boundary with a fixed March RTC, and rejects malformed input; its
+restricted grammar is documented, and daemon reload is not certified.
+
+Run the strict gate from an ABI 82 tree with QEMU and pinned miniz checkout:
+  git clone --depth 1 --branch 3.0.2 https://github.com/richgel999/miniz.git /tmp/minixel-miniz-3.0.2
+  python3 tests/mxnonnetgate.py --jobs 4 --final --miniz --miniz-source /tmp/minixel-miniz-3.0.2
+The gate requires the exact miniz git commit, verifies each original source
+and license against git blobs, records the rebuilt binary hash, and runs
+independent zlib interoperability and native empty/invalid-input checks.
+The staged miniz binary was not rebuilt in the sealed author environment.
+Only after every required guest test succeeds does the gate write
+ dist/nonnet-final-results.json with the production ISO hash and smoke
+results. A host-only run cannot produce that acceptance report.
+
+Remaining scope limits: no networking, no full POSIX or full Picolibc
+conformance, no device-node creation other than named FIFOs, fixed resource
+limits, chroot pathname confinement rather than sandbox isolation, no bc
+without a pinned parser generator, no physical-hardware verification.
+The actual native final gate is pending. Do not describe a candidate as a
+verified release or use it against the only copy of a persistent home image.
+
+Post-candidate compatibility fixes and recorded guest results
+------------------------------------------------------------
+The pinned miniz 3.0.2 source build passed on the maintainer's host,
+including zlib interoperability in the syscall model. All baseline guest
+suites passed before the smoke suite failed at cp -p. The chmod wrappers
+now normalize st_mode file-type bits, with invalid kernel modes reported
+as EINVAL; strict host metadata regression checks were added. The next
+native smoke failure revealed that sbase make invokes sh -ec. The native
+shell now accepts -e/-ec/-ce and handles tested command-list exceptions.
+The updated native smoke inventory exercised all 73 non-default commands
+and passed; the production ISO was restored. Manual guest compilation
+with the staged SDK also printed log(10) = 2.302585 and exited 0.
+
+These results are not a full strict-gate PASS on the final post-fix tree.
+Run the final gate described above and retain the generated JSON before
+labeling a verified release. No syscall IDs were changed by these fixes.
+
+Networking adds socketcall (83) and getentropy (84). See root/usr/share/abi.

@@ -111,7 +111,7 @@ static int remove_tree(const char *arg,int recursive,int force)
     const int base=n;
     for(;;){
         int f=open(path,RD);if(f<0)return 1;
-        struct dirent d;int rc=readdir(f,&d);close(f);
+        struct dirent60 d;int rc=readdir(f,&d);close(f);
         if(rc<0)return 1;
         if(rc>0){
             int k=len(d.name);if(k<1||n+k+2>(int)sizeof(path))return 1;
@@ -152,7 +152,7 @@ static int destination(char *out,const char *src,const char *dst)
     if(stat(dst,&s)==0&&s.type==DIR){
         int end=len(src);while(end&&src[end-1]=='/')end--;
         int start=end;while(start&&src[start-1]!='/')start--;
-        char leaf[32];if(end==start||end-start>=32)return -1;
+        char leaf[61];if(end==start||end-start>=61)return -1;
         for(int i=start;i<end;i++)leaf[i-start]=src[i];leaf[end-start]=0;
         return join(out,192,dst,leaf);
     }
@@ -191,11 +191,13 @@ CMD(touch)
 {
 	int r = ac == 1;
 	for (int i = 1; i < ac; i++) {
-		int f = open(av[i], CREATE | WR);
-		if (f < 0)
-			r = 1;
-		else
-			close(f);
+        int rc=S(UTIMENS,av[i],0,0);
+        if(rc==-2){
+            int f=open(av[i],CREATE|WR);
+            if(f<0)rc=f;
+            else{rc=S(FUTIMENS,f,0,0);close(f);}
+        }
+        if(rc<0)r=1;
 	}
 	return r;
 }
@@ -267,7 +269,7 @@ CMD(ls)
 			int f = open(path, RD);
 			if (f < 0)
 				return 1;
-			struct dirent d;
+			struct dirent60 d;
 			int r;
 			char p[192];
 			if (a) {
@@ -359,7 +361,7 @@ CMD(ps)
 	if (f < 0)
 		return 1;
 	put(1, "PID COMMAND\n");
-	struct dirent d;
+	struct dirent60 d;
 	while (readdir(f, &d) > 0) {
 		char dir[64], p[96], s[512];
 		join(dir, 64, "/proc", d.name);
@@ -817,7 +819,7 @@ static int tree(const char *p, int du, int depth, uint *total)
 		int f = open(p, RD);
 		if (f < 0)
 			return 1;
-		struct dirent d;
+		struct dirent60 d;
 		while (readdir(f, &d) > 0) {
 			char child[192];
 			uint v;
@@ -1057,7 +1059,7 @@ CMD(fetch)
 	v[7] = getenv("SHELL");
 	int f = open("/proc", RD), count = 0;
 	if (f >= 0) {
-		struct dirent d;
+		struct dirent60 d;
 		while (readdir(f, &d) > 0)
 			count++;
 		close(f);
@@ -1137,7 +1139,7 @@ CMD(help)
 	}
 	put(1, "MINIXEL installed commands (* = manual):\n");
 	int f = open("/bin", RD), col = 0;
-	struct dirent d;
+	struct dirent60 d;
 	char path[96];
 	while (f >= 0 && readdir(f, &d) > 0) {
 		int documented = 0;

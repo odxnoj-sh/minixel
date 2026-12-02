@@ -2,6 +2,7 @@
 #define MX_ERRNO_H
 extern int errno;
 #define EIO 5
+#define ENXIO 6
 #define ENOSPC 28
 #define EPIPE 32
 #define EMFILE 24
@@ -43,4 +44,19 @@ extern int errno;
 #define EFAULT 14
 #define ENOEXEC 8
 #define EBUSY 16
+#define ENOTSOCK 88
+#define EDESTADDRREQ 89
+#define EMSGSIZE 90
+#define ENOPROTOOPT 92
+#define EPROTONOSUPPORT 93
+#define ESOCKTNOSUPPORT 94
+#define EOPNOTSUPP 95
+#define EAFNOSUPPORT 97
+#define EADDRINUSE 98
+#define ENETUNREACH 101
+#define ECONNABORTED 103
+#define ECONNRESET 104
+#define ENOBUFS 105
+#define EISCONN 106
+#define ENOTCONN 107
 #endif

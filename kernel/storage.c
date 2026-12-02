@@ -1,4 +1,5 @@
 #include "k.h"
+#include "minixfs.h"
 #define MAX_BANK 65537u
 static uint banksectors=2049u;
 #define BANK banksectors
@@ -55,9 +56,9 @@ static void words(void *mem, int wr)
 	asm volatile ("inw %1,%0":"=a" (p[i]):"d"((ushort)0x1f0));
 }
 
-static int block(uint lba, int wr)
+static int rawblock(uint lba, int wr)
 {
-	if (lba >= SECTORS || lba >= capacity)
+	if (lba >= 0x10000000u || lba >= capacity)
 		return -1;
 	out(0x1f6, 0xe0 | ((lba>>24)&15));
 	delay();
@@ -72,12 +73,58 @@ static int block(uint lba, int wr)
 	return ready(0);
 }
 
+static int block(uint lba,int wr)
+{
+    return lba>=SECTORS?-1:rawblock(lba,wr);
+}
+static uint minixbase,minixsectors;
+static int minixinstalled, rootdisk;
+static int minixsector(uint lba,void *dst)
+{
+    if(lba>=minixsectors||rawblock(minixbase+lba,0)<0)return -1;
+    memcpy(dst,sector.b,512);return 0;
+}
+
+static int minixputsector(uint lba,const void *src)
+{
+    if(!minixinstalled||lba>=minixsectors)return -1;
+    memcpy(sector.b,src,512);return rawblock(minixbase+lba,1);
+}
 static int flush(void)
 {
 	out(0x1f7, 0xe7);
 	return ready(0);
 }
 
+/* Dirty flag is in the MINIXEL MBR, not in the MINIX on-disk format.
+ * On interrupted writes, the next boot is read-only until offline repair. */
+static int minixmark(int dirty)
+{
+    if(!minixinstalled)return -1;
+    if(!dirty&&flush()<0)return -1;
+    if(rawblock(0,0)<0||memcmp(sector.b+432,"MXDISK1",7)||sector.b[439]>1)return -1;
+    sector.b[439]=dirty;
+    if(rawblock(0,1)<0||flush()<0)return -1;
+    return 0;
+}
+static uint disk32(const uchar *p)
+{return (uint)p[0]|(uint)p[1]<<8|(uint)p[2]<<16|(uint)p[3]<<24;}
+static int mountminix(int installed,int dirty)
+{
+    int r=minixmount(minixsectors,minixsector);
+    state=r==0?"minix-v3-readonly":r==-38?"minix-unsupported":r==-36?"minix-name-too-long":r==-28?"minix-vfs-full":"minix-invalid";
+    if(!r&&installed){
+        minixinstalled=1;
+        if(dirty)state="minix-v3-dirty";
+        else {
+            int root=minixroot();
+            if(root<0){state="minix-root-invalid";return 0;}
+            rootdisk=root;
+            if(!minixenable(minixputsector,minixmark))state="minix-v3-readwrite";
+        }
+    }
+    return 0;
+}
 static void begin(int w, int bank, uint bytes)
 {
 	writing = w;
@@ -159,12 +206,21 @@ int storageinit(void)
 	words(sector.b, 0);
 	capacity = sector.w[30];
 	state = "unrecognized";
-	if (capacity < 4099u || capacity > 1u+2u*MAX_BANK || block(0, 0) < 0)
-		return 0;
-	const char ident[] = "MINIXEL HOME SNAPSHOT 1";
+	if (!capacity || rawblock(0,0)<0)return 0;
+	if(!memcmp(sector.b+432,"MXDISK1",7)&&sector.b[510]==0x55&&sector.b[511]==0xaa){
+        int dirty=sector.b[439];uint start=disk32(sector.b+454),size=disk32(sector.b+458);
+        if(dirty>1||sector.b[450]!=0x81||start<2048||!size||start>=capacity||size>capacity-start||start+size>0x10000000u)return 0;
+        minixbase=start;minixsectors=size;
+        return mountminix(1,dirty);
+    }
+    const char ident[] = "MINIXEL HOME SNAPSHOT 1";
 	for (uint i = 0; i < sizeof(ident); i++)
-		if (sector.b[i] != ident[i])
-			return 0;
+		if (sector.b[i] != ident[i]) {
+            if(rawblock(2,0)<0||sector.b[24]!=0x5a||sector.b[25]!=0x4d)return 0;
+            minixbase=0;minixsectors=capacity>0x10000000u?0x10000000u:capacity;
+            return mountminix(0,0); /* snapshot writer must never be enabled for this disk */
+        }
+    if(capacity<4099u||capacity>1u+2u*MAX_BANK)return 0;
 	uint bank=sector.w[9];
 	if (bank<2049u||bank>MAX_BANK||sector.w[8]!=1u+2u*bank||capacity!=sector.w[8])
 		return 0;
@@ -196,6 +252,7 @@ int storageinit(void)
 
 int commit(void)
 {
+	if(minixinstalled)return minixwriteable()?flush():-1;
 	if (!mounted || generation == 0xffffffff)
 		return -1;
 	int bank = active == 0 ? 1 : 0;
@@ -223,11 +280,16 @@ int commit(void)
 	return 0;
 }
 
+int storageroot(void){return rootdisk;}
+
 void storageinfo(struct buf *b)
 {
 	word(b, "state ");
-	word(b, state);
+	word(b, eq(state,"minix-v3-readwrite")&&!minixwriteable()?"minix-v3-write-error":state);
 	word(b, "\n");
+	if(eq(state,"minix-v3-readonly")||eq(state,"minix-v3-dirty")||eq(state,"minix-v3-readwrite")){
+        word(b,rootdisk?"subtree /\nreadonly ":"subtree /minixel\nreadonly ");num(b,!minixwriteable());word(b,"\n");
+    }
 	if (mounted) {
 		word(b, "subtree /home\n");
 		field(b, "generation", generation);

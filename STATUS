@@ -1,3 +1,27 @@
+MINIXEL 0.4 / ABI 84
+2026-12-02
+
+Release candidate verification (before version-label changes):
+* Strict final acceptance PASS, 31 acceptance groups, no skipped suites,
+  889.4 seconds. Native shell boot at 8, 16 and 32 MiB.
+* MCC shared wide-helper relocation fix and compiler regression PASS.
+* Native MINIX V3 disk root, BIOS image installation, 60-byte names and
+  reboot persistence PASS twice with 32 MiB partitions.
+* RTL8139, IPv4 DHCP/DNS/ICMP/TCP/UDP, sockets and HTTP PASS.
+* Local TLS acceptance and public ISRG Root X1 test HTTPS PASS.
+* Main letsencrypt.org returned TLS I/O error 31; general web compatibility
+  is not established. Public negative-certificate tests not recorded.
+* Linux fsck.minix interoperability NOT RUN. No physical hardware or full
+  POSIX conformance claim. Re-run tests for the exact final public image.
+
+ABI IDs 1..82 preserved; SOCKETCALL=83 and GETENTROPY=84 appended.
+Native MCC, selected Picolibc, sbase (25 default, 98 port inventory),
+miniz, lwIP 2.2.1 and BearSSL 0.6. Local assets are not public release inputs.
+See README.md for build, verification and limitations.
+
+Historical checkpoints (the limits below describe their respective versions)
+==========================================================================
+
 Implemented
 BIOS ISO, independent i686 kernel, VGA Courier and PS/2 and COM1 consoles.
 Paged ring-3 processes, eager fork, ELF exec, preemption, wait and pipes.
@@ -64,3 +88,42 @@ sbase commands, selected Picolibc sources, staged miniz CLI. Native QEMU
 PASS in the uploaded log predates this checkpoint. Host integration and
 focused regression tests passed; updated guest acceptance is not verified.
 See DEVELOPMENT-ABI74 for exact scope, fixes, limits and required native gate.
+
+ABI 77 process checkpoint (native gate pending)
+* Append GETPRIO, SETPRIO, CPUTIME, preserve IDs 1..74.
+* Bounded priority quanta, fork inheritance, permission checks and
+  reaped-child CPU tick accounting; user-mode samples only.
+* Host-only integration gate and additional legacy regression suites PASS;
+  native scheduler and updated smoke tests NOT RUN in patch author environment.
+* See DEVELOPMENT-ABI74 for exact scope and remaining limitations.
+
+ABI 79 filesystem timestamp checkpoint (native gate pending)
+* ABI 77 user-provided native gate PASS: 676.0 s; no required skips.
+* Appended UTIMENS/FUTIMENS and optional STATX-family timestamp buffer.
+* Automatic access/modification/change timestamps; explicit 64-bit seconds
+  and nanoseconds, permission checks, NOW/OMIT, legacy snapshot reader.
+* Snapshot records now optionally store timestamps; older kernels cannot
+  read the new records. Back up persistent /home images before upgrading.
+* New native timestamp and reboot test is part of the gate; not run here.
+* See DEVELOPMENT-ABI74. Named FIFOs, chroot and other limits remain.
+
+ABI 82 namespace and named FIFO checkpoint (native gate pending)
+* All IDs 1..79 unchanged; CHROOT=80, MKFIFO=81, HOSTNAME=82.
+* Real named FIFOs, blocking rendezvous, signal cancellation, O_RDWR,
+  nonblocking mode, poll and metadata persistence; mknod supports FIFOs.
+* Per-process pathname root, fork inheritance, old dirfd path rejection.
+* Privileged hostname changes, synchronized /kern/hostname and uname.
+* New native guest program and sbase utility smoke checks. QEMU not run here.
+* Lower-than-8 MiB optimization deferred. Miniz source build is optional in
+  the gate and has not been verified; the exact source revision is pinned.
+
+ABI 82 final non-network acceptance candidate (not a verified release)
+* IDs 1..82 unchanged; ATOP empty-path CHOWN operates on open inodes.
+* Local syslog sink, expanded portable libm and three additional pinned
+  Picolibc string adaptations, compiler local-static literal fix.
+* Pinned sbase cron glue fixes parser validation and calendar matching.
+* Smoke inventory covers all 73 non-default commands; native default
+  suite covers 25. Native tests are required, not claimed by host builds.
+* Strict --final gate requires pinned miniz source rebuild, baseline and
+  production guest tests, representative sbase checks and normal ISO.
+* See DEVELOPMENT-ABI74. Native verification remains pending.

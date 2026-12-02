@@ -32,4 +32,7 @@ void *memccpy(void *,const void *,int,size_t);
 void *mempcpy(void *,const void *,size_t);
 size_t strlcpy(char *,const char *,size_t);
 size_t strlcat(char *,const char *,size_t);
+char *strchrnul(const char *,int);
+char *stpcpy(char *,const char *);
+char *stpncpy(char *,const char *,size_t);
 #endif

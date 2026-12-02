@@ -1,14 +1,23 @@
 typedef unsigned int uint;
 typedef unsigned short ushort;
 typedef unsigned char uchar;
-enum { READ = 1, WRITE, OPEN, CLOSE, FORK, EXEC, WAIT, EXIT, GETPID, PIPE, DUP, CHDIR, GETCWD, STAT, MKDIR, UNLINK, LINK, READDIR, SLEEP, KILL, CHMOD, RMDIR, SBRK, ISATTY, READY, RENAME, JOBCTL, LSEEK, MONOTICKS, FSTAT, READDIRX, DIRREWIND, GETPPID, WAITX, GETPGID, GETSID, SETPGID, SETSID, SIGSEND, UMASK, OPENMODE, MKDIRMODE, GETFL, FLOCK, SIGACTION, SIGMASK, SIGPENDING, SIGRETURN, ALARM, POLL, GETCRED, SETCRED, STATX, FSTATX, CHOWN, ACCESSX, TTYGET, TTYSET, TTYGETPGRP, TTYSETPGRP, SIGACTIONX, GETGROUPS, SETGROUPS, SETEID, FCTL, FTRUNCATE, FCHMOD, PTYOPEN, TTYNAME, PTYWIN, SYMLINK, READLINK, LSTATX, ATOP, NSYS };
+enum { READ = 1, WRITE, OPEN, CLOSE, FORK, EXEC, WAIT, EXIT, GETPID, PIPE, DUP, CHDIR, GETCWD, STAT, MKDIR, UNLINK, LINK, READDIR, SLEEP, KILL, CHMOD, RMDIR, SBRK, ISATTY, READY, RENAME, JOBCTL, LSEEK, MONOTICKS, FSTAT, READDIRX, DIRREWIND, GETPPID, WAITX, GETPGID, GETSID, SETPGID, SETSID, SIGSEND, UMASK, OPENMODE, MKDIRMODE, GETFL, FLOCK, SIGACTION, SIGMASK, SIGPENDING, SIGRETURN, ALARM, POLL, GETCRED, SETCRED, STATX, FSTATX, CHOWN, ACCESSX, TTYGET, TTYSET, TTYGETPGRP, TTYSETPGRP, SIGACTIONX, GETGROUPS, SETGROUPS, SETEID, FCTL, FTRUNCATE, FCHMOD, PTYOPEN, TTYNAME, PTYWIN, SYMLINK, READLINK, LSTATX, ATOP, GETPRIO, SETPRIO, CPUTIME, UTIMENS, FUTIMENS, CHROOT, MKFIFO, HOSTNAME, SOCKETCALL, GETENTROPY, NSYS };
 enum { RD = 0, WR = 1, RW = 2, CREATE = 4, TRUNC = 8, APPEND = 16, EXCL = 32, NONBLOCK = 64, CLOEXEC = 128 };
 enum { KEY_UP=128,KEY_DOWN,KEY_LEFT,KEY_RIGHT,KEY_HOME,KEY_END,KEY_PGUP,KEY_PGDN,KEY_DEL,KEY_INS, KEY_WM_NEW,KEY_WM_CLOSE,KEY_WM_MIN,KEY_WM_MAX,KEY_WM_NEXT,KEY_WM_PREV,KEY_WM_UP,KEY_WM_DOWN,KEY_WM_LEFT,KEY_WM_RIGHT,KEY_WM_SETTINGS, KEY_WM_RESIZE_UP, KEY_WM_RESIZE_DOWN, KEY_WM_RESIZE_LEFT, KEY_WM_RESIZE_RIGHT, KEY_WM_FLOAT };
-enum { REG = 1, DIR, DEV, INFO, FIFO, NET, PTY, LNK };
+enum { REG = 1, DIR, DEV, INFO, FIFO, NET, PTY, LNK, SOCK };
 struct stat {
 	int type, mode, size, links, ino;
 };
 struct mxstatx { struct stat st; uint uid, gid; };
+/* CPUTIME: unsigned 64-bit tick counters, split into fixed 32-bit words. */
+struct mxcputime { uint self_lo, self_hi, child_lo, child_hi; };
+/* Fixed i686 wire layout: signed 64-bit epoch seconds, unsigned nanoseconds.
+ * STATX/FSTATX/LSTATX optionally return 3 timestamps via argument c;
+ * old callers pass zero. UTIMENS/FUTIMENS consume two timestamps or NULL.
+ * ATOP UTIMENS uses b for the timestamp pointer, c=0. */
+struct mxtime { uint lo, hi, ns; };
+#define MX_UTIME_NOW 1073741823u
+#define MX_UTIME_OMIT 1073741822u
 /* Descriptor-relative path operations. Absolute paths ignore dirfd.
  * operation is an existing path syscall ID; unused fields must be zero. */
 #define MX_AT_FDCWD (-100)
@@ -16,6 +25,7 @@ struct mxstatx { struct stat st; uint uid, gid; };
 #define MX_AT_FOLLOW 2u
 #define MX_AT_EACCESS 4u
 #define MX_AT_DIRECTORY 8u
+#define MX_AT_EMPTY 16u /* CHOWN on an already-open inode, empty path */
 struct mxat { int op,dirfd,dirfd2; uint path,b,c,flags; };
 /* Terminal flags, wire ABI. Values 1..8 of lflag remain compatible.
  * Input/output extensions are currently implemented on pseudo-terminals. */
@@ -28,6 +38,9 @@ struct mxtermios { uint iflag,oflag,cflag,lflag; uchar cc[8]; uint ispeed,ospeed
 struct mxpollfd { int fd; short events, revents; };
 enum { MPOLLIN=1, MPOLLOUT=4, MPOLLERR=8, MPOLLHUP=16, MPOLLNVAL=32 };
 struct direntx { int ino, type; char name[32]; };
+/* READDIR/READDIRX with c=1 select the extended, NUL-terminated name layout. */
+struct dirent60 { char name[61]; };
+struct direntx60 { int ino, type; char name[61]; };
 struct dirent {
 	char name[32];
 };

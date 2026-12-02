@@ -3,14 +3,15 @@
 /* A bounded, single-pass C subset compiler for the MINIXEL i386 ABI. */
 #define SOURCE_MAX 262144
 #define IMAGE_MAX (2*1024*1024)
-#define NAME_MAX 31
+#define NAME_MAX 63
 #define FUN_MAX 2048
-#define VAR_MAX 64
+#define VAR_MAX 256
 #define ARG_MAX 16
 #define LOCAL_MAX 1024
 #define ARRAY_MAX 262144
 #define LOOP_MAX 16
-#define BREAK_MAX 64
+#define BREAK_MAX 256
+#define CASE_MAX 256
 #define BASE 0x40000000u
 #define HEADER 116
 #define GLOBAL_MAX 1024
@@ -28,6 +29,7 @@ static int numtype;
 struct function { char name[NAME_MAX+1]; int addr, argc, mask, ret, ftype, param[ARG_MAX], internal, hidden; };
 struct variable { char name[NAME_MAX+1]; int offset, type, internal, hidden, static_index; };
 static struct function fn[FUN_MAX];
+static int deforder[FUN_MAX], defend[FUN_MAX], ndefs;
 static struct variable var[VAR_MAX+GLOBAL_MAX];
 static int globals, ndata;
 static uchar *data, *object;
@@ -45,13 +47,13 @@ enum { TY_VOID=1, TY_INT, TY_UINT, TY_CHAR, TY_UCHAR, TY_SHORT, TY_USHORT, TY_LO
 #define MEMBERS 4096
 #define ALIASES 1024
 #define CONSTS 2048
-struct type { int kind, size, align, uns, base, count, complete, qual, origin, variadic, bitoff, scope; char tag[32]; };
-struct member { int owner, type, offset; char name[32]; };
+struct type { int kind, size, align, uns, base, count, complete, qual, origin, variadic, bitoff, scope; char tag[NAME_MAX+1]; };
+struct member { int owner, type, offset; char name[NAME_MAX+1]; };
 static struct type types[TYPES];
 static int typeparams[TYPES][ARG_MAX];
 static struct member members[MEMBERS];
-static struct {char name[32];int type;} aliases[ALIASES];
-static struct {char name[32];uint value;} constants[CONSTS];
+static struct {char name[NAME_MAX+1];int type;} aliases[ALIASES];
+static struct {char name[NAME_MAX+1];uint value;} constants[CONSTS];
 static int ntypes=16,nmembers,naliases,nconstants,currentret=TY_INT;
 static int ghash[GLOBAL_MAX],gbytes[GLOBAL_MAX],gstate[GLOBAL_MAX]; /* 0 declaration, 1 tentative, 2 definition */
 #define LV 1
@@ -308,7 +310,7 @@ static int constlookup(const char*s,uint*v){for(int i=0;i<nconstants;i++)if(eq(s
 static void newalias(char*s,int t){for(int i=0;i<naliases;i++)if(eq(s,aliases[i].name))fail("duplicate typedef");uint v;if(findvar(s)>=0||findfn(s)>=0||constlookup(s,&v)||naliases==ALIASES)fail("conflicting typedef or limit");copyname(aliases[naliases].name,s);aliases[naliases++].type=t;}
 static int typeword(void){return word("const")||word("volatile")||word("restrict")|| word("int")||word("void")||word("char")||word("short")||word("long")||word("float")||word("double")||word("_Bool")||word("signed")||word("unsigned")||word("struct")||word("union")||word("enum")||aliaslookup();}
 static int decltype(void),declarator(int,char*,int);
-static int parse_decl(int,char*,int,char (*)[32]);
+static int parse_decl(int,char*,int,char (*)[NAME_MAX+1]);
 static uint offsetofexpr(void);
 static int sizeofoperand(int align);
 struct cval {wideuint v;int t;};
@@ -324,7 +326,7 @@ static struct cval cprefix(int eval){enter();struct cval a;
     else if(tok=='+'||tok=='-'||tok=='~'||tok=='!'){int op=tok;next();a=cprefix(eval);a.t=promote(a.t);if(floating(a.t)){if(op=='~')fail("invalid floating complement");if(op=='-')a.v^=unqual(a.t)==TY_FLOAT?0x80000000ull:0x8000000000000000ull;else if(op=='!')a=(struct cval){!ctruth(a),TY_INT};leave();return a;}int bits=types[a.t].size*8;wideuint min=cnormalize(1ull<<(bits-1),a.t);if(op=='-'){if(eval&&!types[a.t].uns&&a.v==min)fail("signed constant overflow");a.v=cnormalize(0ull-a.v,a.t);}else if(op=='~')a.v=cnormalize(~a.v,a.t);else if(op=='!'){a.v=!a.v;a.t=TY_INT;}}
     else if(word("sizeof")||word("_Alignof")){int align=word("_Alignof");next();a=(struct cval){sizeofoperand(align),TY_UINT};}
     else if(keyword("__builtin_offsetof"))a=(struct cval){offsetofexpr(),TY_UINT};
-    else if(accept('(')){if(typeword()){char d[32];int t=declarator(decltype(),d,1);if(*d||(!numeric(t)&&!ptr(t)))fail("invalid numeric constant cast");need(')');
+    else if(accept('(')){if(typeword()){char d[NAME_MAX+1];int t=declarator(decltype(),d,1);if(*d||(!numeric(t)&&!ptr(t)))fail("invalid numeric constant cast");need(')');
         struct cval x=cprefix(eval);
         if(ptr(t)){
             if(!scalar(x.t))fail("pointer constant cast requires scalar");
@@ -333,7 +335,7 @@ static struct cval cprefix(int eval){enter();struct cval a;
             if(!integer_type(t))fail("unsupported pointer constant conversion");
             a=(struct cval){cnormalize(x.v,unqual(t)),unqual(t)};
         }else a=cconvert(x,unqual(t),eval);}else{a=constexpr(1,eval);need(')');}}
-    else{char namebuf[32];uint n;name(namebuf);if(findvar(namebuf)>=0||!constlookup(namebuf,&n))fail("integer constant required");a=(struct cval){cnormalize(n,TY_INT),TY_INT};}leave();return a;}
+    else{char namebuf[NAME_MAX+1];uint n;name(namebuf);if(findvar(namebuf)>=0||!constlookup(namebuf,&n))fail("integer constant required");a=(struct cval){cnormalize(n,TY_INT),TY_INT};}leave();return a;}
 static wideuint magnitude(wideuint n){return n>>63?0ull-n:n;}
 static struct cval constexpr(int min,int eval){enter();struct cval a=cprefix(eval);int prec;while((prec=precedence(tok))>=min){int op=tok;next();int active=eval&&!(op==AND&&!ctruth(a))&&!(op==OR&&ctruth(a));struct cval b=constexpr(prec+1,active);int t=op==SHL||op==SHR?promote(a.t):common(a.t,b.t);if(floating(a.t)||floating(b.t)){if(op==OR||op==AND){a=(struct cval){op==OR?(ctruth(a)||ctruth(b)):(ctruth(a)&&ctruth(b)),TY_INT};continue;}if(op=='%'||op==SHL||op==SHR||op=='&'||op=='|'||op=='^')fail("integer constant operands required");double x=cdouble(cconvert(a,t,eval)),y=cdouble(cconvert(b,t,eval)),v=0;if(op==EQ||op==NE||op=='<'||op=='>'||op==LE||op==GE){a=(struct cval){op==EQ?x==y:op==NE?x!=y:op=='<'?x<y:op=='>'?x>y:op==LE?x<=y:x>=y,TY_INT};continue;}if(op=='/') {if(!y){if(eval)fail("floating constant division by zero");y=1;}v=x/y;}else if(op=='+')v=x+y;else if(op=='-')v=x-y;else if(op=='*')v=x*y;else fail("invalid floating constant operation");a=cfloat(v,t);continue;}int uns=types[t].uns,bits=types[t].size*8;wideuint x=cnormalize(a.v,t),y=cnormalize(b.v,t),v=0,sign=1ull<<(bits-1),cap=sign-1;
         if(op==OR||op==AND){v=op==OR?(a.v||b.v):(a.v&&b.v);t=TY_INT;}
@@ -349,20 +351,20 @@ static struct cval constexpr(int min,int eval){enter();struct cval a=cprefix(eva
     leave();return a;}
 static uint constint(void){struct cval c=constexpr(1,1);wideuint v=c.v;if(!integer_type(c.t)||(v>0xffffffffull&&(types[c.t].uns||v<0xffffffff80000000ull)))fail("32-bit integer constant required");return (uint)v;}
 static void staticassertion(void){need('(');struct cval c=constexpr(1,1);if(!integer_type(c.t))fail("static assertion requires integer constant");wideuint n=c.v;need(',');if(tok!=STR)fail("expected static assertion message");while(tok==STR)next();need(')');need(';');if(!n)fail("static assertion failed");}
-static uint offsetofexpr(void){need('(');char dummy[32];int t=declarator(decltype(),dummy,1);if(*dummy||!aggregate(t))fail("offsetof requires aggregate type");need(',');uint off=0;for(;;){if(!aggregate(t)||!types[t].complete)fail("invalid offsetof member");char field[32];name(field);int owner=unqual(t),i;for(i=0;i<nmembers;i++)if(members[i].owner==owner&&eq(members[i].name,field))break;if(i==nmembers||bitfield(members[i].type))fail("invalid offsetof member");off+=members[i].offset;t=members[i].type;while(accept('[')){if(types[t].kind!=K_ARRAY)fail("invalid offsetof subscript");uint n=constint();need(']');t=types[t].base;uint z=sizeof_type(t);if(n>(0xffffffffu-off)/z)fail("offsetof overflow");off+=n*z;}if(!accept('.'))break;}need(')');return off;}
+static uint offsetofexpr(void){need('(');char dummy[NAME_MAX+1];int t=declarator(decltype(),dummy,1);if(*dummy||!aggregate(t))fail("offsetof requires aggregate type");need(',');uint off=0;for(;;){if(!aggregate(t)||!types[t].complete)fail("invalid offsetof member");char field[NAME_MAX+1];name(field);int owner=unqual(t),i;for(i=0;i<nmembers;i++)if(members[i].owner==owner&&eq(members[i].name,field))break;if(i==nmembers||bitfield(members[i].type))fail("invalid offsetof member");off+=members[i].offset;t=members[i].type;while(accept('[')){if(types[t].kind!=K_ARRAY)fail("invalid offsetof subscript");uint n=constint();need(']');t=types[t].base;uint z=sizeof_type(t);if(n>(0xffffffffu-off)/z)fail("offsetof overflow");off+=n*z;}if(!accept('.'))break;}need(')');return off;}
 static int quals(void){int q=0;while(word("const")||word("volatile")||word("restrict")){q|=word("const")?1:word("volatile")?2:4;next();}return q;}
 static void completevariants(int t){for(int i=16;i<ntypes;i++)if(types[i].origin==t){types[i].size=types[t].size;types[i].align=types[t].align;types[i].complete=types[t].complete;}}
 static int tagtype(int kind){
-    char tag[32]="";if(tok==ID)name(tag);
+    char tag[NAME_MAX+1]="";if(tok==ID)name(tag);
     int t=0;if(*tag)for(int i=ntypes-1;i>=16;i--)if(!types[i].origin&&(types[i].kind==K_STRUCT||types[i].kind==K_UNION||types[i].kind==K_ENUM)&&eq(types[i].tag,tag)){if((tok=='{'||tok==';')&&types[i].scope!=taglevel)break;if(types[i].kind!=kind)fail("conflicting tag kind");t=i;break;}
     if(!t){if(!*tag&&tok!='{')fail("expected tag or definition");t=newtype(kind,0,1,0,0,0,0);types[t].scope=taglevel;copyname(types[t].tag,tag);}
     if(!accept('{'))return t;
     if(types[t].complete)fail("duplicate tag definition");
-    if(kind==K_ENUM){uint n=0;do{char s[32];name(s);uint dummy;if(constlookup(s,&dummy)||aliasname(s)||findvar(s)>=0||findfn(s)>=0||nconstants==CONSTS)fail("duplicate enumerator or limit");if(accept('='))n=constint();copyname(constants[nconstants].name,s);constants[nconstants++].value=n++;if(!accept(','))break;if(tok=='}')break;}while(1);need('}');types[t].size=types[t].align=4;types[t].complete=1;completevariants(t);return t;}
+    if(kind==K_ENUM){uint n=0;do{char s[NAME_MAX+1];name(s);uint dummy;if(constlookup(s,&dummy)||aliasname(s)||findvar(s)>=0||findfn(s)>=0||nconstants==CONSTS)fail("duplicate enumerator or limit");if(accept('='))n=constint();copyname(constants[nconstants].name,s);constants[nconstants++].value=n++;if(!accept(','))break;if(tok=='}')break;}while(1);need('}');types[t].size=types[t].align=4;types[t].complete=1;completevariants(t);return t;}
     int size=0,a=1,fields=0,flex=0,bitend=0;
     while(tok!='}'){
         if(tok==END)fail("missing aggregate }");if(keyword("_Static_assert")){staticassertion();continue;}int base=decltype();
-        do{char s[32]="";int mt=tok==':'?base:declarator(base,s,0),ma=types[mt].align,ms,off;
+        do{char s[NAME_MAX+1]="";int mt=tok==':'?base:declarator(base,s,0),ma=types[mt].align,ms,off;
             if(flex)fail("flexible array must be last");
             if(accept(':')){int bt=unqual(mt);if(bt!=TY_INT&&bt!=TY_UINT&&bt!=TY_BOOL&&bt!=TY_CHAR&&bt!=TY_UCHAR&&bt!=TY_SCHAR&&bt!=TY_SHORT&&bt!=TY_USHORT&&bt!=TY_LONG&&bt!=TY_ULONG)fail("invalid bit-field type");
                 ms=sizeof_type(mt);int bits=ms*8;uint width=constint();if(width>(uint)(bt==TY_BOOL?1:bits)||(!width&&*s))fail("invalid bit-field width");
@@ -394,7 +396,7 @@ static int decltype_impl(void){
 }
 /* Parse declarator operators in identifier-outward order, then apply in reverse. */
 enum { D_PTR=1,D_ARRAY,D_FUNC };
-struct dnode {int kind,n,variadic,params[ARG_MAX];char names[ARG_MAX][32];};
+struct dnode {int kind,n,variadic,params[ARG_MAX];char names[ARG_MAX][NAME_MAX+1];};
 static struct dnode declnodes[96];static int ndecnodes;static int rawparams[ARG_MAX];
 static int dnew(int k,int *ops,int *n){if(ndecnodes==96||*n==32)fail("declarator nesting limit");int i=ndecnodes++;declnodes[i].kind=k;declnodes[i].n=declnodes[i].variadic=0;ops[(*n)++]=i;return i;}
 static void declops(char*s,int abstract,int*ops,int*n){
@@ -406,7 +408,7 @@ static void declops(char*s,int abstract,int*ops,int*n){
         else break;}
     while(np--){int i=dnew(D_PTR,ops,n);declnodes[i].n=pq[np];}leave();
 }
-static int parse_decl(int base,char*s,int abstract,char (*names)[32]){
+static int parse_decl(int base,char*s,int abstract,char (*names)[NAME_MAX+1]){
     int old=ndecnodes,ops[32],n=0;declops(s,abstract,ops,&n);int t=base;
     for(int i=n-1;i>=0;i--){struct dnode*q=declnodes+ops[i];if(q->kind==D_PTR)t=qualify(pointer(t),q->n);else if(q->kind==D_ARRAY)t=arraytype(t,q->n);else t=functiontype(t,q->n,q->params,q->variadic);}
     if(names&&types[t].kind==K_FUNC){for(int i=0;i<types[t].count;i++){names[i][0]=0;rawparams[i]=typeparams[t][i];}if(n&&declnodes[ops[0]].kind==D_FUNC){struct dnode*q=declnodes+ops[0];for(int i=0;i<q->n;i++){copyname(names[i],q->names[i]);rawparams[i]=q->params[i];}}}
@@ -459,7 +461,7 @@ static void copyaggregate(int t){/* ECX destination, EAX source. No callee-saved
 }
 static void addimm(int n){if(n){byte(0x05);dword(n);}}
 static void scale(int n){if(n!=1){byte(0x69);byte(0xc0);dword(n);}}
-static int membertype(int t){if(!aggregate(t)||!types[t].complete)fail("member requires complete aggregate");int q=types[t].qual;t=unqual(t);char s[32];name(s);for(int i=0;i<nmembers;i++)if(members[i].owner==t&&eq(s,members[i].name)){addimm(members[i].offset);return qualify(members[i].type,q);}fail("unknown member");return 0;}
+static int membertype(int t){if(!aggregate(t)||!types[t].complete)fail("member requires complete aggregate");int q=types[t].qual;t=unqual(t);char s[NAME_MAX+1];name(s);for(int i=0;i<nmembers;i++)if(members[i].owner==t&&eq(s,members[i].name)){addimm(members[i].offset);return qualify(members[i].type,q);}fail("unknown member");return 0;}
 static void puts_code(void){
     if(tok!=STR)fail("puts requires a string literal");int j=jump(0),p=ip;
     int stopped=0;do{for(int i=begin+1;i<end-1;i++){int c=stringbyte(&i);if(!c)stopped=1;if(!stopped)byte(c);}next();}while(tok==STR);byte('\n');int n=ip-p;patch(j,ip);need(')');
@@ -501,7 +503,7 @@ static int primary(void){
     if(tok==NUM){int e=ET(numtype)|(!value&&integer_type(numtype)?ZERO:0);imm(0,(uint)value);if(twoword(numtype))imm(2,(uint)(value>>32));next();return e;}
     if(tok==STR){int j=jump(0),p=ip,n=0;do{for(int i=begin+1;i<end-1;i++){int c=stringbyte(&i);byte(c);n++;}next();}while(tok==STR);byte(0);patch(j,ip);byte(0xb8);absref(R_CODE,p);return ET(arraytype(TY_CHAR,n+1))|LV;}
     if(accept('(')){int e=commaexpr();need(')');return e;}
-    char s[32];name(s);
+    char s[NAME_MAX+1];name(s);
     if(tok!='('||findvar(s)>=0){int v=findvar(s);if(v>=0){addrvar(v);return ET(var[v].type)|LV;}int f=findfn(s);if(f>=0){byte(0xb8);absref(R_FNADDR,f);return ET(fn[f].ftype);}uint n;if(constlookup(s,&n)){imm(0,n);return ET(TY_INT)|(n?0:ZERO);}fail("unknown variable");}
     need('(');
     /* MCC's native i386 call frame: [ebp] = caller ebp, [ebp+4] = return PC.
@@ -795,13 +797,27 @@ static const uchar widecode[]={
     0xc0,0x04,0x00,0x00,0x00,0x59,0x01,0xc8,0x50,0x8d,0x85,0xf8,0xff,0xff,0xff,0x8b,
     0x00,0x59,0x89,0x01,0xb8,0x00,0x00,0x00,0x00,0xc9,0xc3,
 };
-static int wideaddr=-1;
+/* Keep the shared arithmetic routine as a separate internal function.
+ * Raw calls into another function's body become invalid when object pruning
+ * removes that body or any intervening code. Use normal symbol relocations. */
+static int hiddenfn(const char*,int,int);
+static int widefn=-1;
+static void emitwide(void){
+    if(widefn<0)return;
+    int used=0;
+    for(int i=0;i<nfixups;i++)if(fixups[i].kind==R_CALL&&fixups[i].target==widefn){used=1;break;}
+    if(!used)return; /* e.g. a wide expression in an unevaluated sizeof */
+    deforder[ndefs++]=widefn;fn[widefn].addr=ip;
+    for(uint i=0;i<sizeof(widecode);i++)byte(widecode[i]);
+    defend[widefn]=ip;
+}
 static void widebinary(int op,int l,int r,int uns){
     (void)l;extend(r);byte(0x52);byte(0x50);
     stackaddr(8);imm(1,uns);byte(0x51);
     int code=op=='+'?1:op=='-'?2:op=='*'?3:op=='/'?4:op=='%'?5:op=='&'?6:op=='|'?7:op=='^'?8:op==SHL?9:op==SHR?10:op==EQ?11:op==NE?12:op=='<'?13:op==LE?14:op=='>'?15:16;
     imm(1,code);byte(0x51);byte(0x50);
-    if(wideaddr<0){int j=jump(0);wideaddr=ip;for(uint i=0;i<sizeof(widecode);i++)byte(widecode[i]);patch(j,ip);}call(wideaddr);
+    if(widefn<0)widefn=hiddenfn("__mx_wide_helper",3,1);
+    callfn(widefn);
     byte(0x83);byte(0xc4);byte(20);byte(0x58);byte(0x5a);
 }
 static void xoperand(int t,int result,int off){xload(t,off);if(unqual(t)!=unqual(result)){xstore(result,off);xload(result,off);}}
@@ -833,12 +849,12 @@ static int unary(void){
     else if(tok=='-'||tok=='+'||tok=='~'){int op=tok;next();int t=TYPE(val(unary()));if(!numeric(t))fail("numeric operand required");if(floating(t)){if(op=='~')fail("invalid floating complement");if(op=='-'){byte(0x81);byte(twoword(t)?0xf2:0xf0);dword(0x80000000u);}}else if(op!='+'){if(wide(t)){byte(0xf7);byte(0xd2);byte(0xf7);byte(op=='-'?0xd8:0xd0);if(op=='-'){test();int skip=jump(0x85);byte(0x83);byte(0xc2);byte(1);patch(skip,ip);}}else{byte(0xf7);byte(op=='-'?0xd8:0xd0);}}e=ET(promote(t));}
     else if(word("sizeof")||word("_Alignof")){int align=word("_Alignof");next();imm(0,sizeofoperand(align));e=ET(TY_UINT);}
     else if(keyword("__builtin_offsetof")){imm(0,offsetofexpr());e=ET(TY_UINT);}
-    else if(tok=='('){int save=pos,b=begin,en=end;wideuint v=value;int nt=numtype;next();if(typeword()){char dummy[32];int t=declarator(decltype(),dummy,1);if(*dummy)fail("unexpected cast name");need(')');if(tok=='{'){if(!inbody)fail("file-scope compound literal unsupported");int slot=tempslot(t),v=VAR_MAX+GLOBAL_MAX-slot;localzero(v,t);initializer(v,0,t);frameaddr(slot);e=postfix_tail(ET(t)|LV);leave();return e;}int x=unary();if(t==TY_VOID){if(!aggregate(TYPE(x))&&TYPE(x)!=TY_VOID)rval(x);e=ET(TY_VOID);}else{x=val(x);int src=TYPE(x);if(!scalar(t)||!scalar(src))fail("unsupported cast");convert(t,src);e=ET(t);if((x&ZERO)&&integer_type(src)&&(integer_type(t)||(ptr(t)&&types[t].base==TY_VOID)))e|=ZERO;}}else{pos=save;begin=b;end=en;tok='(';value=v;numtype=nt;e=postfix();}}
+    else if(tok=='('){int save=pos,b=begin,en=end;wideuint v=value;int nt=numtype;next();if(typeword()){char dummy[NAME_MAX+1];int t=declarator(decltype(),dummy,1);if(*dummy)fail("unexpected cast name");need(')');if(tok=='{'){if(!inbody)fail("file-scope compound literal unsupported");int slot=tempslot(t),v=VAR_MAX+GLOBAL_MAX-slot;localzero(v,t);initializer(v,0,t);frameaddr(slot);e=postfix_tail(ET(t)|LV);leave();return e;}int x=unary();if(t==TY_VOID){if(!aggregate(TYPE(x))&&TYPE(x)!=TY_VOID)rval(x);e=ET(TY_VOID);}else{x=val(x);int src=TYPE(x);if(!scalar(t)||!scalar(src))fail("unsupported cast");convert(t,src);e=ET(t);if((x&ZERO)&&integer_type(src)&&(integer_type(t)||(ptr(t)&&types[t].base==TY_VOID)))e|=ZERO;}}else{pos=save;begin=b;end=en;tok='(';value=v;numtype=nt;e=postfix();}}
     else e=postfix();leave();return e;
 }
-static int sizeofoperand(int align){int oldip=ip,oldfix=nfixups,oldlocals=locals,oldwide=wideaddr,t;int save=pos,b=begin,en=end,tk=tok;wideuint v=value;int nt=numtype;
-    if(accept('(')&&typeword()){char dummy[32];t=declarator(decltype(),dummy,1);if(*dummy)fail("unexpected name in sizeof/alignof");need(')');}
-    else{if(align)fail("alignof requires a type");pos=save;begin=b;end=en;tok=tk;value=v;numtype=nt;t=TYPE(unary());ip=oldip;nfixups=oldfix;locals=oldlocals;wideaddr=oldwide;}
+static int sizeofoperand(int align){int oldip=ip,oldfix=nfixups,oldlocals=locals,t;int save=pos,b=begin,en=end,tk=tok;wideuint v=value;int nt=numtype;
+    if(accept('(')&&typeword()){char dummy[NAME_MAX+1];t=declarator(decltype(),dummy,1);if(*dummy)fail("unexpected name in sizeof/alignof");need(')');}
+    else{if(align)fail("alignof requires a type");pos=save;begin=b;end=en;tok=tk;value=v;numtype=nt;t=TYPE(unary());ip=oldip;nfixups=oldfix;locals=oldlocals;}
     int z=sizeof_type(t);return align?types[t].align:z;
 }
 static void binary(int op,int uns){
@@ -882,12 +898,12 @@ static void loopstart(int cont){if(loopdepth==LOOP_MAX)fail("loop nesting limit"
 static void loopend(void){struct loop*l=&loops[--loopdepth];for(int i=0;i<l->n;i++)patch(l->breaks[i],ip);}
 static void localdecl(void);
 static int localdeclstart(void);
-static struct switchctx{int n,def,type;wideuint values[64];int targets[64];} switches[LOOP_MAX];
+static struct switchctx{int n,def,type;wideuint values[CASE_MAX];int targets[CASE_MAX];} switches[LOOP_MAX];
 static int switchdepth;
-static struct label {char name[32];int addr;} labels[128];
+static struct label {char name[NAME_MAX+1];int addr;} labels[128];
 static struct {int label,at;} gotos[256];static int nlabels,ngotos;
 static int labelid(const char*s){for(int i=0;i<nlabels;i++)if(eq(s,labels[i].name))return i;if(nlabels==128)fail("label limit");int i=nlabels++;copyname(labels[i].name,s);labels[i].addr=-1;return i;}
-static int labelstmt(void){if(tok!=ID||word("default")||word("case"))return 0;int save=pos,b=begin,en=end,tk=tok,nt=numtype;wideuint v=value;next();int yes=tok==':';pos=save;begin=b;end=en;tok=tk;numtype=nt;value=v;if(!yes)return 0;char s[32];name(s);need(':');int id=labelid(s);if(labels[id].addr>=0)fail("duplicate label");labels[id].addr=ip;return 1;}
+static int labelstmt(void){if(tok!=ID||word("default")||word("case"))return 0;int save=pos,b=begin,en=end,tk=tok,nt=numtype;wideuint v=value;next();int yes=tok==':';pos=save;begin=b;end=en;tok=tk;numtype=nt;value=v;if(!yes)return 0;char s[NAME_MAX+1];name(s);need(':');int id=labelid(s);if(labels[id].addr>=0)fail("duplicate label");labels[id].addr=ip;return 1;}
 static void stmt(void){enter();if(keyword("_Static_assert")){staticassertion();}else if(labelstmt()){stmt();}else if(accept('{')){int oldv=variables,olda=naliases,oldt=ntypes,oldm=nmembers,oldc=nconstants,oldscope=scopebase;scopebase=variables;taglevel++;
         while(tok!='}'){if(tok==END)fail("missing }");if(localdeclstart())localdecl();else stmt();}need('}');variables=oldv;naliases=olda;ntypes=oldt;nmembers=oldm;nconstants=oldc;scopebase=oldscope;taglevel--;}
     else if(keyword("if")){need('(');int ct=TYPE(val(expr()));need(')');testval(ct);int no=jump(0x84);stmt();if(keyword("else")){int done=jump(0);patch(no,ip);stmt();patch(done,ip);}else patch(no,ip);}
@@ -895,11 +911,11 @@ static void stmt(void){enter();if(keyword("_Static_assert")){staticassertion();}
     else if(keyword("for")){int ov=variables,oa=naliases,ot=ntypes,om=nmembers,oc=nconstants,os=scopebase;scopebase=variables;taglevel++;need('(');if(localdeclstart())localdecl();else{if(tok!=';')expr();need(';');}int cond=ip,done=0;if(tok!=';'){testval(TYPE(val(expr())));done=jump(0x84);}need(';');int body=jump(0),step=ip;if(tok!=')')expr();need(')');patch(jump(0),cond);patch(body,ip);loopstart(step);stmt();patch(jump(0),step);if(done)patch(done,ip);loopend();variables=ov;naliases=oa;ntypes=ot;nmembers=om;nconstants=oc;scopebase=os;taglevel--;}
     else if(keyword("do")){int again=ip,skip=jump(0),cont=ip,j=jump(0);patch(skip,ip);loopstart(cont);stmt();patch(j,ip);if(!keyword("while"))fail("expected while after do");need('(');int ct=TYPE(val(expr()));need(')');need(';');testval(ct);patch(jump(0x85),again);loopend();}
     else if(keyword("switch")){if(switchdepth==LOOP_MAX)fail("switch nesting limit");need('(');int ct=TYPE(val(expr()));if(!integer_type(ct))fail("integer switch required");need(')');int dispatch=jump(0);struct switchctx*q=switches+switchdepth++;q->type=promote(ct);q->n=0;q->def=-1;loopstart(-1);stmt();int done=jump(0);patch(dispatch,ip);for(int i=0;i<q->n;i++){int skip=0;if(wide(q->type)){byte(0x81);byte(0xfa);dword((uint)(q->values[i]>>32));skip=jump(0x85);}byte(0x3d);dword((uint)q->values[i]);patch(jump(0x84),q->targets[i]);if(skip)patch(skip,ip);}if(q->def>=0)patch(jump(0),q->def);patch(done,ip);loopend();switchdepth--;}
-    else if(keyword("case")){if(!switchdepth)fail("case outside switch");struct switchctx*q=switches+switchdepth-1;struct cval c=constexpr(1,1);if(!integer_type(c.t))fail("integer case constant required");wideuint n=cnormalize(c.v,q->type);for(int i=0;i<q->n;i++)if(q->values[i]==n)fail("duplicate case");if(q->n==64)fail("case limit");need(':');q->values[q->n]=n;q->targets[q->n++]=ip;stmt();}
+    else if(keyword("case")){if(!switchdepth)fail("case outside switch");struct switchctx*q=switches+switchdepth-1;struct cval c=constexpr(1,1);if(!integer_type(c.t))fail("integer case constant required");wideuint n=cnormalize(c.v,q->type);for(int i=0;i<q->n;i++)if(q->values[i]==n)fail("duplicate case");if(q->n==CASE_MAX)fail("case limit");need(':');q->values[q->n]=n;q->targets[q->n++]=ip;stmt();}
     else if(keyword("default")){if(!switchdepth)fail("default outside switch");struct switchctx*q=switches+switchdepth-1;if(q->def>=0)fail("duplicate default");need(':');q->def=ip;stmt();}
     else if(keyword("break")){need(';');if(!loopdepth)fail("break outside loop");struct loop*l=&loops[loopdepth-1];if(l->n==BREAK_MAX)fail("too many breaks");l->breaks[l->n++]=jump(0);}
     else if(keyword("continue")){need(';');int i=loopdepth;while(i&&loops[i-1].cont<0)i--;if(!i)fail("continue outside loop");patch(jump(0),loops[i-1].cont);}
-    else if(keyword("goto")){char s[32];name(s);need(';');if(ngotos==256)fail("goto limit");gotos[ngotos].label=labelid(s);gotos[ngotos++].at=jump(0);}
+    else if(keyword("goto")){char s[NAME_MAX+1];name(s);need(';');if(ngotos==256)fail("goto limit");gotos[ngotos].label=labelid(s);gotos[ngotos++].at=jump(0);}
     else if(keyword("return")){if(currentret==TY_VOID){if(tok!=';'&&TYPE(expr())!=TY_VOID)fail("void return requires void expression");need(';');imm(0,0);}else{if(aggregate(currentret)){byte(0x8b);byte(0x45);byte(8);byte(0x50);int e=commaexpr();compatible(currentret,e);copyaggregate(currentret);}else{int e=expr();compatible(currentret,e);convert(currentret,TYPE(e));}need(';');}epilogue();}
     else if(localdeclstart())fail("declare locals at start of function");else if(!accept(';')){expr();need(';');}leave();}
 static int funcs(const char*s,int argc,int mask){uint v;if(findglobal(s)>=0||aliasname(s)||constlookup(s,&v))fail("conflicting function name");int f=findfn(s);if(f<0){if(functions==FUN_MAX)fail("function limit");f=functions++;copyname(fn[f].name,s);fn[f].addr=-1;fn[f].argc=argc;fn[f].mask=mask;}else if(argc>=0&&fn[f].argc>=0&&(argc!=fn[f].argc||mask!=fn[f].mask))fail("conflicting function declaration");else if(argc>=0){fn[f].argc=argc;fn[f].mask=mask;}return f;}
@@ -919,19 +935,35 @@ static int completearray(int t){if(types[t].kind!=K_ARRAY||types[t].complete||to
     pos=save;begin=b;end=en;tok=tk;numtype=nt;value=vv;return arraytype(types[t].base,n);}
 static void initbyte(int v,int off,int t,uint n){if(v<0)dataval(off,types[t].size,n);else{initaddr(v,off);byte(0x50);imm(0,n);store(t);}}
 static int constantoffset(int base){if(tok!='+'&&tok!='-')return 0;int op=tok;next();uint n=constint();return (int)((op=='-'?0u-n:n)*(uint)sizeof_type(base));}
-static void globalpointer(int off,int t){
-    if(tok==STR){int base=types[t].base;if(!chartype(base)&&unqual(base)!=TY_VOID)fail("invalid string pointer initializer");int at=ip;while(tok==STR){for(int i=begin+1;i<end-1;i++){int c=stringbyte(&i);byte(c);}next();}byte(0);reloc(off,R_DCODE,at);dataval(off,4,constantoffset(TY_CHAR));return;}
+static void pointerinit(int off,int t,int cast){
+    /* Parse pointer casts on link-time addresses before integer constants. */
+    if(tok=='('){
+        int save=pos,b=begin,en=end,nt=numtype;wideuint v=value;
+        int outer=0;
+        do {next();outer++;}while(tok=='(');
+        if(typeword()){
+            char dummy[NAME_MAX+1];int ct=declarator(decltype(),dummy,1);
+            need(')');
+            if(ptr(ct)&&!*dummy&&(tok==STR||tok=='&'||tok==ID)){
+                enter();pointerinit(off,ct,1);leave();
+                while(--outer)need(')');
+                return;
+            }
+        }
+        pos=save;begin=b;end=en;tok='(';value=v;numtype=nt;
+    }
+    if(tok==STR){int base=types[t].base;if(!chartype(base)&&unqual(base)!=TY_VOID)fail("invalid string pointer initializer");int skip=inbody?jump(0):-1,at=ip;while(tok==STR){for(int i=begin+1;i<end-1;i++){int c=stringbyte(&i);byte(c);}next();}byte(0);if(skip>=0)patch(skip,ip);reloc(off,R_DCODE,at);dataval(off,4,constantoffset(TY_CHAR));return;}
     int address=accept('&');int depth=0;
     /* queue(3) macros parenthesize their head argument, so accept balanced
      * parentheses around the constant designator: &(head).first. */
     int psave=pos,pb=begin,pe=end,pnt=numtype;wideuint pv=value;
     while(tok=='('){next();depth++;}
-    if(depth&&(tok!=ID||typeword())){pos=psave;begin=pb;end=pe;tok='(';value=pv;numtype=pnt;depth=0;}    if(tok==ID){char n[32];name(n);int local=findlocal(n),g=findglobal(n),f=findfn(n);if(local>=0){g=var[local].static_index;f=-1;if(g<0)fail("automatic variable is not a constant address");}if(f>=0){if(!ptrcompat(t,pointer(fn[f].ftype)))fail("incompatible function pointer initializer");reloc(off,R_DFNADDR,f);return;}
+    if(depth&&(tok!=ID||typeword())){pos=psave;begin=pb;end=pe;tok='(';value=pv;numtype=pnt;depth=0;}    if(tok==ID){char n[NAME_MAX+1];name(n);int local=findlocal(n),g=findglobal(n),f=findfn(n);if(local>=0){g=var[local].static_index;f=-1;if(g<0)fail("automatic variable is not a constant address");}if(f>=0){if(!cast&&!ptrcompat(t,pointer(fn[f].ftype)))fail("incompatible function pointer initializer");reloc(off,R_DFNADDR,f);return;}
         if(g>=0){int gt=var[VAR_MAX+g].type;uint add=0;int selected=0;
-            while(tok=='['||tok=='.'||(tok==')'&&depth)){if(tok==')'){next();depth--;continue;}selected=1;if(accept('[')){if(types[gt].kind!=K_ARRAY)fail("constant subscript requires array");uint index=constint();need(']');gt=types[gt].base;add+=index*(uint)sizeof_type(gt);}else{next();if(!aggregate(gt))fail("constant member requires aggregate");char field[32];name(field);int owner=unqual(gt),j;for(j=0;j<nmembers;j++)if(members[j].owner==owner&&eq(members[j].name,field))break;if(j==nmembers||bitfield(members[j].type))fail("invalid constant member address");add+=members[j].offset;gt=qualify(members[j].type,types[gt].qual);}}
+            while(tok=='['||tok=='.'||(tok==')'&&depth)){if(tok==')'){next();depth--;continue;}selected=1;if(accept('[')){if(types[gt].kind!=K_ARRAY)fail("constant subscript requires array");uint index=constint();need(']');gt=types[gt].base;add+=index*(uint)sizeof_type(gt);}else{next();if(!aggregate(gt))fail("constant member requires aggregate");char field[NAME_MAX+1];name(field);int owner=unqual(gt),j;for(j=0;j<nmembers;j++)if(members[j].owner==owner&&eq(members[j].name,field))break;if(j==nmembers||bitfield(members[j].type))fail("invalid constant member address");add+=members[j].offset;gt=qualify(members[j].type,types[gt].qual);}}
             while(depth&&tok==')'){next();depth--;}
             if(!address&&types[gt].kind==K_ARRAY)gt=types[gt].base;else if(!address)fail("nonconstant pointer initializer");(void)selected;
-            if(!ptrcompat(t,pointer(gt)))fail("incompatible global pointer initializer");add+=(uint)constantoffset(gt);reloc(off,R_DGLOBAL,g);dataval(off,4,add);return;}
+            if(!cast&&!ptrcompat(t,pointer(gt)))fail("incompatible global pointer initializer");add+=(uint)constantoffset(gt);reloc(off,R_DGLOBAL,g);dataval(off,4,add);return;}
         uint value;if(!address&&constlookup(n,&value)&&!value)return;fail("unknown pointer initializer symbol");}
     if(address)fail("global pointer initializer must be a symbol address");
     struct cval c=constexpr(1,1);
@@ -945,11 +977,11 @@ static void globalpointer(int off,int t){
 static void initializer(int v,int off,int t){enter();int kind=types[t].kind;
     if(kind==K_ARRAY&&chartype(types[t].base)&&tok==STR){int n=0,cap=types[t].count;while(tok==STR){for(int i=begin+1;i<end-1;i++){int c=stringbyte(&i);if(n==cap)fail("string initializer too long");initbyte(v,off+n++,types[t].base,c);}next();}if(n<cap)initbyte(v,off+n,types[t].base,0);}
     else if(accept('{')){if(kind==K_ARRAY){int n=0;uchar *seen=calloc((types[t].count+7)/8,1);if(!seen)fail("initializer out of memory");while(tok!='}'){if(accept('[')){uint k=constint();if(k>=(uint)types[t].count)fail("array designator out of range");n=k;need(']');need('=');}if(n==types[t].count||(seen[n/8]&(1u<<(n%8))))fail("duplicate or too many array initializers");seen[n/8]|=1u<<(n%8);initializer(v,off+n*sizeof_type(types[t].base),types[t].base);n++;if(!accept(','))break;}free(seen);}
-        else if(aggregate(t)){int owner=unqual(t),i=0,n=0;uchar seen[(MEMBERS+7)/8]={0};while(tok!='}'){if(tok=='.'||tok=='['){int eo=off,et=t,first=1;while(tok=='.'||tok=='['){if(accept('[')){if(types[et].kind!=K_ARRAY)fail("designator requires array");uint k=constint();need(']');if(k>=(uint)types[et].count)fail("array designator out of range");eo+=k*sizeof_type(types[et].base);et=types[et].base;}else{next();if(!aggregate(et))fail("member designator requires aggregate");char field[32];name(field);int o=unqual(et),j;for(j=0;j<nmembers;j++)if(members[j].owner==o&&eq(members[j].name,field))break;if(j==nmembers)fail("unknown member designator");if(first){i=j;if(kind==K_UNION&&n)fail("duplicate or too many aggregate initializers");if(seen[i/8]&(1u<<(i%8)))fail("duplicate aggregate initializer");seen[i/8]|=1u<<(i%8);first=0;n++;}eo+=members[j].offset;et=members[j].type;}}need('=');if(!types[et].complete)fail("flexible member initializer");initializer(v,eo,et);if(first){i++;}}else{while(i<nmembers&&members[i].owner!=owner)i++;if(i==nmembers||(kind==K_UNION&&n)||(seen[i/8]&(1u<<(i%8))))fail("duplicate or too many aggregate initializers");seen[i/8]|=1u<<(i%8);if(!types[members[i].type].complete)fail("flexible member initializer");initializer(v,off+members[i].offset,members[i].type);i++;n++;}if(!accept(','))break;}}
+        else if(aggregate(t)){int owner=unqual(t),i=0,n=0;uchar seen[(MEMBERS+7)/8]={0};while(tok!='}'){if(tok=='.'||tok=='['){int eo=off,et=t,first=1;while(tok=='.'||tok=='['){if(accept('[')){if(types[et].kind!=K_ARRAY)fail("designator requires array");uint k=constint();need(']');if(k>=(uint)types[et].count)fail("array designator out of range");eo+=k*sizeof_type(types[et].base);et=types[et].base;}else{next();if(!aggregate(et))fail("member designator requires aggregate");char field[NAME_MAX+1];name(field);int o=unqual(et),j;for(j=0;j<nmembers;j++)if(members[j].owner==o&&eq(members[j].name,field))break;if(j==nmembers)fail("unknown member designator");if(first){i=j;if(kind==K_UNION&&n)fail("duplicate or too many aggregate initializers");if(seen[i/8]&(1u<<(i%8)))fail("duplicate aggregate initializer");seen[i/8]|=1u<<(i%8);first=0;n++;}eo+=members[j].offset;et=members[j].type;}}need('=');if(!types[et].complete)fail("flexible member initializer");initializer(v,eo,et);if(first){i++;}}else{while(i<nmembers&&members[i].owner!=owner)i++;if(i==nmembers||(kind==K_UNION&&n)||(seen[i/8]&(1u<<(i%8))))fail("duplicate or too many aggregate initializers");seen[i/8]|=1u<<(i%8);if(!types[members[i].type].complete)fail("flexible member initializer");initializer(v,off+members[i].offset,members[i].type);i++;n++;}if(!accept(','))break;}}
         else{initializer(v,off,t);accept(',');}need('}');}
     else if(aggregate(t)){if(v<0)fail("global aggregate requires brace initializer");initaddr(v,off);byte(0x50);int e=assign();compatible(t,e);copyaggregate(t);}
     else if(kind==K_ARRAY)fail("array requires brace or string initializer");
-    else if(v<0){if(ptr(t))globalpointer(off,t);else {struct cval c=constexpr(1,1);wideuint n=cconvert(c,bitfield(t)?types[t].base:t,1).v;if(bitfield(t)){int z=types[t].size,shift=types[t].bitoff;uint mask=bitmask(t),old=0;for(int i=0;i<z;i++)old|=(uint)data[off+i]<<(8*i);if(types[t].base==TY_BOOL)n=!!n;dataval(off,z,(old&~(mask<<shift))|((n&mask)<<shift));}else dataval(off,sizeof_type(t),unqual(t)==TY_BOOL?!!n:n);}}
+    else if(v<0){if(ptr(t))pointerinit(off,t,0);else {struct cval c=constexpr(1,1);wideuint n=cconvert(c,bitfield(t)?types[t].base:t,1).v;if(bitfield(t)){int z=types[t].size,shift=types[t].bitoff;uint mask=bitmask(t),old=0;for(int i=0;i<z;i++)old|=(uint)data[off+i]<<(8*i);if(types[t].base==TY_BOOL)n=!!n;dataval(off,z,(old&~(mask<<shift))|((n&mask)<<shift));}else dataval(off,sizeof_type(t),unqual(t)==TY_BOOL?!!n:n);}}
     else{initaddr(v,off);byte(0x50);int e=val(assign());compatible(t,e);convert(t,TYPE(e));store(t);}leave();
 }
 static void globaldecl(int base,int t,char*s,int ext,int td,int st){do{
@@ -965,19 +997,19 @@ static void globaldecl(int base,int t,char*s,int ext,int td,int st){do{
 
     if(!accept(','))break;t=declarator(base,s,0);}while(1);need(';');}
 static int localdeclstart(void){return typeword()||word("typedef")||word("static")||word("extern")||word("auto")||word("register");}
-static void localdecl(void){int td=keyword("typedef"),st=keyword("static"),ex=keyword("extern");if(!td&&!st&&!ex&&!keyword("auto"))keyword("register");if(td+st+ex>1)fail("conflicting storage class");int base=decltype();char s[32];if(accept(';')){if(!aggregate(base)&&types[base].kind!=K_ENUM)fail("empty declaration");return;}do{int t=declarator(base,s,0);if(td){newalias(s,t);continue;}if(ex){if(types[t].kind==K_FUNC){int ret=types[t].base,argc=types[t].count,*params=typeparams[t],f=funcs(s,argc,signature(ret,argc,params,types[t].variadic));fn[f].ret=ret;fn[f].ftype=t;for(int i=0;i<argc;i++)fn[f].param[i]=params[i];}else{t=completearray(t);int z=sizeof_type(t);uint h=globalhash(t);int g=linkglobal(s,z,h?h:1);struct variable*q=var+VAR_MAX+g;q->type=t;int v=variables;addvar(s,0,t);var[v].static_index=g;}if(accept('='))fail("block-scope extern initializer");continue;}
+static void localdecl(void){int td=keyword("typedef"),st=keyword("static"),ex=keyword("extern");if(!td&&!st&&!ex&&!keyword("auto"))keyword("register");if(td+st+ex>1)fail("conflicting storage class");int base=decltype();char s[NAME_MAX+1];if(accept(';')){if(!aggregate(base)&&types[base].kind!=K_ENUM)fail("empty declaration");return;}do{int t=declarator(base,s,0);if(td){newalias(s,t);continue;}if(ex){if(types[t].kind==K_FUNC){int ret=types[t].base,argc=types[t].count,*params=typeparams[t],f=funcs(s,argc,signature(ret,argc,params,types[t].variadic));fn[f].ret=ret;fn[f].ftype=t;for(int i=0;i<argc;i++)fn[f].param[i]=params[i];}else{t=completearray(t);int z=sizeof_type(t);uint h=globalhash(t);int g=linkglobal(s,z,h?h:1);struct variable*q=var+VAR_MAX+g;q->type=t;int v=variables;addvar(s,0,t);var[v].static_index=g;}if(accept('='))fail("block-scope extern initializer");continue;}
         t=completearray(t);int z=sizeof_type(t);if(st){uint h=globalhash(t);int g=hiddenglobal(s,z,h?h:1);struct variable*q=var+VAR_MAX+g;q->type=t;ndata=alignup(ndata,4);if(z>DATA_MAX-ndata)fail("static data limit");q->offset=ndata;ndata+=z;gstate[g]=2;int v=variables;addvar(s,0,t);var[v].static_index=g;if(accept('='))initializer(-1,q->offset,t);ndata=alignup(ndata,4);continue;}locals=alignup(locals+z,types[t].align);if(locals>LOCAL_MAX*4)fail("local stack limit");int v=variables;addvar(s,-locals,t);if(accept('=')){if(tok=='{'||types[t].kind==K_ARRAY)localzero(v,t);initializer(v,0,t);}}while(accept(','));need(';');}
 static void function(void){
     if(keyword("_Static_assert")){staticassertion();return;}
     int ext=0,td=0,st=0,inl=0;for(;;){if(keyword("extern"))ext++;else if(keyword("typedef"))td++;else if(keyword("static"))st++;else if(keyword("inline"))inl++;else break;}if(ext+td+st>1||inl>1||(inl&&!st))fail("unsupported/conflicting storage class (inline requires static)");int base=decltype();if(accept(';')){if(ext||td||st||(!aggregate(base)&&types[base].kind!=K_ENUM))fail("empty declaration");return;}
-    char s[32],names[ARG_MAX][32];int t=parse_decl(base,s,0,names);if(td||types[t].kind!=K_FUNC){if(inl)fail("inline requires function");globaldecl(base,t,s,ext,td,st);return;}
+    char s[NAME_MAX+1],names[ARG_MAX][NAME_MAX+1];int t=parse_decl(base,s,0,names);if(td||types[t].kind!=K_FUNC){if(inl)fail("inline requires function");globaldecl(base,t,s,ext,td,st);return;}
     int ret=types[t].base,argc=types[t].count,*params=typeparams[t],old=findfn(s),f=funcs(s,argc,signature(ret,argc,params,types[t].variadic));if(st&&old>=0&&!fn[f].internal)fail("conflicting function linkage");if(st)fn[f].internal=1;
     fn[f].ret=ret;fn[f].ftype=t;for(int i=0;i<argc;i++)fn[f].param[i]=params[i];
     if(accept(';'))return;if(fn[f].addr>=0)fail("duplicate function definition");variables=locals=scopebase=0;
     int off=8+(aggregate(ret)?4:0);for(int i=0;i<argc;i++){if(!names[i][0])fail("definition requires parameter names");addvar(names[i],off,rawparams[i]);off+=argbytes(rawparams[i]);if(off>4104)fail("argument storage limit");}
-    fn[f].addr=ip;currentret=ret;nlabels=ngotos=0;
+    deforder[ndefs++]=f;fn[f].addr=ip;currentret=ret;nlabels=ngotos=0;
     need('{');byte(0x55);byte(0x89);byte(0xe5);byte(0x81);byte(0xec);int alloc=ip;dword(0);int oldt=ntypes,oldm=nmembers,olda=naliases,oldc=nconstants;inbody=1;taglevel=1;
-    while(tok!='}'){if(tok==END)fail("missing }");if(localdeclstart())localdecl();else stmt();}need('}');set32(alloc,alignup(locals,4));for(int i=0;i<ngotos;i++){int a=labels[gotos[i].label].addr;if(a<0)fail("undefined label");patch(gotos[i].at,a);}imm(0,0);epilogue();variables=0;inbody=0;taglevel=0;ntypes=oldt;nmembers=oldm;naliases=olda;nconstants=oldc;
+    while(tok!='}'){if(tok==END)fail("missing }");if(localdeclstart())localdecl();else stmt();}need('}');set32(alloc,alignup(locals,4));for(int i=0;i<ngotos;i++){int a=labels[gotos[i].label].addr;if(a<0)fail("undefined label");patch(gotos[i].at,a);}imm(0,0);epilogue();defend[f]=ip;variables=0;inbody=0;taglevel=0;ntypes=oldt;nmembers=oldm;naliases=olda;nconstants=oldc;
 }
 
 /* MXO3: little-endian bounded object format. Not ELF relocatable or cdecl.
@@ -985,60 +1017,131 @@ static void function(void){
  * Symbols: 32-byte name, offset (or -1), arity/byte size (high bit internal), ABI fingerprint.
  * Relocations: section-relative offset, kind, symbol index or text offset. */
 #define OH 24
-#define SYMSZ 44
+/* MXO4 widens only the symbol name. Emit MXO3 whenever names fit. */
 #define RELSZ 12
 static uint get32(const uchar*p){return (uint)p[0]|(uint)p[1]<<8|(uint)p[2]<<16|(uint)p[3]<<24;}
 static void write32(uchar*p,uint n){for(int i=0;i<4;i++)p[i]=(uchar)(n>>(8*i));}
 static void bytes(uchar*d,const uchar*s,int n){for(int i=0;i<n;i++)d[i]=s[i];}
-static void objsym(uchar*p,const char*name,int offset,int count,int mask){
-    for(int i=0;i<32;i++)p[i]=0;
+static void objsym(uchar*p,int width,const char*name,int offset,int count,int mask){
+    for(int i=0;i<width;i++)p[i]=0;
     for(int i=0;name[i];i++)p[i]=name[i];
-    write32(p+32,offset);write32(p+36,count);write32(p+40,mask);
+    write32(p+width,offset);write32(p+width+4,count);write32(p+width+8,mask);
+}
+/* Drop unreachable file-local functions before exporting an object. Code
+ * between function bodies may hold global string initializers. */
+static int preceding(int at)
+{
+    int lo=0,hi=ndefs;
+    while(lo<hi){int mid=(lo+hi)/2;if(fn[deforder[mid]].addr<=at)lo=mid+1;else hi=mid;}
+    return lo-1;
+}
+static int compactaddr(int at,const int *removed)
+{
+    int pos=preceding(at);
+    if(pos<0)return at;
+    int f=deforder[pos];
+    return at-removed[pos+(at>=defend[f])];
+}
+static void pruneobject(void)
+{
+    int *map=calloc(functions+1,sizeof(int)),*removed=calloc(ndefs+1,sizeof(int));
+    if(!map||!removed)fail("object compaction out of memory");
+    for(int f=0;f<functions;f++)map[f]=!fn[f].internal&&fn[f].addr>=0;
+    int changed;
+    do{
+        changed=0;
+        for(int i=0;i<nfixups;i++){
+            int k=fixups[i].kind,target=fixups[i].target;
+            if(k<R_DGLOBAL){
+                int pos=preceding(fixups[i].at);
+                if(pos>=0&&!map[deforder[pos]]&&fixups[i].at<defend[deforder[pos]])continue;
+            }
+            if(k==R_CODE||k==R_DCODE){
+                int pos=preceding(target);
+                if(pos<0||target>=defend[deforder[pos]])continue;
+                target=deforder[pos];
+            }else if(k!=R_CALL&&k!=R_FNADDR&&k!=R_DFNADDR)continue;
+            if(!map[target]){map[target]=1;changed=1;}
+        }
+    }while(changed);
+    for(int j=0;j<ndefs;j++){
+        int f=deforder[j];
+        removed[j+1]=removed[j]+(map[f]?0:defend[f]-fn[f].addr);
+    }
+    int count=0;
+    for(int f=0;f<functions;f++)map[f]=map[f]?count++:-1;
+    int out=0;
+    for(int i=0;i<nfixups;i++){
+        int k=fixups[i].kind,at=fixups[i].at;
+        if(k<R_DGLOBAL){
+            int pos=preceding(at);
+            if(pos>=0&&map[deforder[pos]]<0&&at<defend[deforder[pos]])continue;
+            fixups[i].at=compactaddr(at,removed);
+        }
+        if(k==R_CODE||k==R_DCODE)fixups[i].target=compactaddr(fixups[i].target,removed);
+        if(k==R_CALL||k==R_FNADDR||k==R_DFNADDR)fixups[i].target=map[fixups[i].target];
+        fixups[out++]=fixups[i];
+    }
+    nfixups=out;
+    int start=HEADER,dest=HEADER;
+    for(int j=0;j<ndefs;j++){
+        int f=deforder[j],at=fn[f].addr;
+        if(map[f]<0){bytes(image+dest,image+start,at-start);dest+=at-start;start=defend[f];}
+        else fn[f].addr-=removed[j];
+    }
+    bytes(image+dest,image+start,ip-start);ip=dest+ip-start;
+    for(int f=0;f<functions;f++)if(map[f]>=0)fn[map[f]]=fn[f];
+    functions=count;free(removed);free(map);
 }
 static int makeobj(void)
 {
-    int text=ip-HEADER,n=OH+text+ndata+(functions+globals)*SYMSZ+nfixups*RELSZ;
+    pruneobject();
+    int width=32;
+    for(int i=0;i<functions;i++)if(len(fn[i].name)>=32)width=64;
+    for(int i=0;i<globals;i++)if(len(var[VAR_MAX+i].name)>=32)width=64;
+    int text=ip-HEADER,n=OH+text+ndata+(functions+globals)*(width+12)+nfixups*RELSZ;
     if(n>IMAGE_MAX)fail("object exceeds file limit");
-    bytes(object,(const uchar*)"MXO3",4);write32(object+4,text);write32(object+8,ndata);
+    bytes(object,(const uchar*)(width==32?"MXO3":"MXO4"),4);write32(object+4,text);write32(object+8,ndata);
     write32(object+12,functions);write32(object+16,globals);write32(object+20,nfixups);
     uchar*p=object+OH;bytes(p,image+HEADER,text);p+=text;bytes(p,data,ndata);p+=ndata;
-    for(int i=0;i<functions;i++,p+=SYMSZ)objsym(p,fn[i].name,fn[i].addr<0?-1:fn[i].addr-HEADER,fn[i].argc|(fn[i].internal?0x80000000u:0),fn[i].mask);
-    for(int i=0;i<globals;i++,p+=SYMSZ)objsym(p,var[VAR_MAX+i].name,var[VAR_MAX+i].offset,gbytes[i]|(var[VAR_MAX+i].internal?0x80000000u:0)|(gstate[i]==1?0x40000000u:0),ghash[i]);
+    for(int i=0;i<functions;i++,p+=(width+12))objsym(p,width,fn[i].name,fn[i].addr<0?-1:fn[i].addr-HEADER,fn[i].argc|(fn[i].internal?0x80000000u:0),fn[i].mask);
+    for(int i=0;i<globals;i++,p+=(width+12))objsym(p,width,var[VAR_MAX+i].name,var[VAR_MAX+i].offset,gbytes[i]|(var[VAR_MAX+i].internal?0x80000000u:0)|(gstate[i]==1?0x40000000u:0),ghash[i]);
     for(int i=0;i<nfixups;i++,p+=RELSZ){
         write32(p,fixups[i].at-(fixups[i].kind>=R_DGLOBAL?0:HEADER));write32(p+4,fixups[i].kind);
         write32(p+8,fixups[i].target-((fixups[i].kind==R_CODE||fixups[i].kind==R_DCODE)?HEADER:0));
     }
     return n;
 }
-static void checksymbol(const uchar*p){
+static void checksymbol(const uchar*p,int width){
     if(!alpha(p[0]))fail("invalid object symbol");
     int i=1;
-    while(i<32&&p[i]){if(!alpha(p[i])&&!digit(p[i]))fail("invalid object symbol");i++;}
-    if(i==32)fail("unterminated object symbol");
+    while(i<width&&p[i]){if(!alpha(p[i])&&!digit(p[i]))fail("invalid object symbol");i++;}
+    if(i==width)fail("unterminated object symbol");
 }
 static void markreloc(uchar *seen,uint at){for(uint i=at;i<at+4;i++){uint mask=1u<<(i&7);if(seen[i>>3]&mask)fail("overlapping relocations");seen[i>>3]|=mask;}}
 static void addobject(int n)
 {
-    if(n<OH||object[0]!='M'||object[1]!='X'||object[2]!='O'||object[3]!='3')fail("invalid MXO3 object");
+    if(n<OH||object[0]!='M'||object[1]!='X'||object[2]!='O'||(object[3]!='3'&&object[3]!='4'))fail("invalid MXO3 object");
+    int width=object[3]=='3'?32:64;
     uint text=get32(object+4),ds=get32(object+8),nf=get32(object+12),ng=get32(object+16),nr=get32(object+20);
     if(text>IMAGE_MAX-HEADER||ds>DATA_MAX||ds%4||nf>FUN_MAX||ng>GLOBAL_MAX||nr>FIXUP_MAX||
-       OH+text+ds+(nf+ng)*SYMSZ+nr*RELSZ!=(uint)n||text>(uint)(IMAGE_MAX-ip)||ds>(uint)(DATA_MAX-ndata)||nr>(uint)(FIXUP_MAX-nfixups))fail("object size or limit mismatch");
+       OH+text+ds+(nf+ng)*(width+12)+nr*RELSZ!=(uint)n||text>(uint)(IMAGE_MAX-ip)||ds>(uint)(DATA_MAX-ndata)||nr>(uint)(FIXUP_MAX-nfixups))fail("object size or limit mismatch");
     int textbase=ip,dbase=ndata;
     int *fm=malloc((nf?nf:1)*sizeof(int)),*gm=malloc((ng?ng:1)*sizeof(int));
     uchar *seen=calloc((text+ds+7)/8+1,1);if(!fm||!gm||!seen)fail("linker out of memory");
     uchar*p=object+OH;bytes(image+ip,p,text);ip+=text;p+=text;bytes(data+ndata,p,ds);ndata+=ds;p+=ds;
-    for(uint i=0;i<nf;i++,p+=SYMSZ){
-        checksymbol(p);uint offset=get32(p+32),argc=get32(p+36),mask=get32(p+40);
+    for(uint i=0;i<nf;i++,p+=(width+12)){
+        checksymbol(p,width);uint offset=get32(p+width),argc=get32(p+width+4),mask=get32(p+width+8);
         int internal=argc>>31;argc&=0x7fffffffu;
         if(argc>ARG_MAX||!mask||(offset!=0xffffffffu&&offset>=text))fail("invalid function symbol");
         int f=internal?hiddenfn((char*)p,argc,mask):funcs((char*)p,argc,mask);fm[i]=f;
         if(offset!=0xffffffffu){if(fn[f].addr>=0)failname("duplicate function definition",(char*)p);fn[f].addr=textbase+offset;}
     }
-    for(uint i=0;i<ng;i++,p+=SYMSZ){
-        checksymbol(p);uint offset=get32(p+32),count=get32(p+36);
+    for(uint i=0;i<ng;i++,p+=(width+12)){
+        checksymbol(p,width);uint offset=get32(p+width),count=get32(p+width+4);
         int internal=count>>31,tentative=!!(count&0x40000000u);count&=0x3fffffffu;
-        if(count>DATA_MAX||!get32(p+40)||(!count&&offset!=0xffffffffu)||(tentative&&offset==0xffffffffu))fail("invalid global symbol");
-        int g=internal?hiddenglobal((char*)p,count,get32(p+40)):linkglobal((char*)p,count,get32(p+40));gm[i]=g;
+        if(count>DATA_MAX||!get32(p+width+8)||(!count&&offset!=0xffffffffu)||(tentative&&offset==0xffffffffu))fail("invalid global symbol");
+        int g=internal?hiddenglobal((char*)p,count,get32(p+width+8)):linkglobal((char*)p,count,get32(p+width+8));gm[i]=g;
         if(offset!=0xffffffffu){
             if(offset%4||offset>ds||(uint)gbytes[g]>ds-offset)fail("invalid global offset");
             if(!tentative&&gstate[g]==2)failname("duplicate global definition",(char*)p);
@@ -1107,11 +1210,12 @@ static int inputfile(const char*path,uchar*buf,int cap){
 #define ARCH_INPUTS 32
 static int isarchive(const uchar *b,int n){return n>=8&&b[0]=='M'&&b[1]=='X'&&b[2]=='L'&&b[3]=='1';}
 static int objectshape(const uchar*b,int n){
-    if(n<OH||b[0]!='M'||b[1]!='X'||b[2]!='O'||b[3]!='3')fail("invalid archive object");
+    if(n<OH||b[0]!='M'||b[1]!='X'||b[2]!='O'||(b[3]!='3'&&b[3]!='4'))fail("invalid archive object");
+    int width=b[3]=='3'?32:64;
     uint text=get32(b+4),ds=get32(b+8),nf=get32(b+12),ng=get32(b+16),nr=get32(b+20);
-    if(text>IMAGE_MAX-HEADER||ds>DATA_MAX||ds%4||nf>FUN_MAX||ng>GLOBAL_MAX||nr>FIXUP_MAX||OH+text+ds+(nf+ng)*SYMSZ+nr*RELSZ!=(uint)n)fail("invalid archive member size");
+    if(text>IMAGE_MAX-HEADER||ds>DATA_MAX||ds%4||nf>FUN_MAX||ng>GLOBAL_MAX||nr>FIXUP_MAX||OH+text+ds+(nf+ng)*(width+12)+nr*RELSZ!=(uint)n)fail("invalid archive member size");
     const uchar*p=b+OH+text+ds;
-    for(uint i=0;i<nf+ng;i++,p+=SYMSZ){checksymbol((uchar*)p);uint off=get32(p+32),v=get32(p+36),h=get32(p+40);if(!h)fail("invalid archive symbol type");if(i<nf){if((v&0x7fffffffu)>ARG_MAX||(off!=0xffffffffu&&off>=text))fail("invalid archive function");}else{uint z=v&0x3fffffffu;if(z>DATA_MAX||((v&0x40000000u)&&off==0xffffffffu)||(off!=0xffffffffu&&(!z||off%4||off>ds||z>ds-off)))fail("invalid archive global");}}
+    for(uint i=0;i<nf+ng;i++,p+=(width+12)){checksymbol(p,width);uint off=get32(p+width),v=get32(p+width+4),h=get32(p+width+8);if(!h)fail("invalid archive symbol type");if(i<nf){if((v&0x7fffffffu)>ARG_MAX||(off!=0xffffffffu&&off>=text))fail("invalid archive function");}else{uint z=v&0x3fffffffu;if(z>DATA_MAX||((v&0x40000000u)&&off==0xffffffffu)||(off!=0xffffffffu&&(!z||off%4||off>ds||z>ds-off)))fail("invalid archive global");}}
     uchar *seen=calloc((text+ds+7)/8+1,1);if(!seen)fail("archive validation out of memory");
     for(uint i=0;i<nr;i++,p+=RELSZ){uint at=get32(p),k=get32(p+4),t=get32(p+8);if(k>=R_DGLOBAL){if(ds<4||at>ds-4)fail("invalid archive data relocation");}else{if(!at||text<4||at>text-4)fail("invalid archive text relocation");int op=b[OH+at-1];if(k==R_CALL?op!=0xe8:op<0xb8||op>0xbf)fail("invalid archive relocation opcode");}
         if(!((k==R_CALL||k==R_FNADDR||k==R_DFNADDR)&&t<nf)&&!((k==R_GLOBAL||k==R_DGLOBAL)&&t<ng)&&!((k==R_CODE||k==R_DCODE)&&t<text))fail("invalid archive relocation target");markreloc(seen,at+(k>=R_DGLOBAL?text:0));}
@@ -1123,7 +1227,7 @@ static int needsymbol(const char*s,int global){
     if(v<0||(global?var[VAR_MAX+v].offset>=0:fn[v].addr>=0))return 0;
     for(int i=0;i<nfixups;i++){int k=fixups[i].kind;if(fixups[i].target==v&&(global?(k==R_GLOBAL||k==R_DGLOBAL):(k==R_CALL||k==R_FNADDR||k==R_DFNADDR)))return 1;}return 0;
 }
-static int memberneeded(const uchar*b,int n){int sym=objectshape(b,n);uint nf=get32(b+12),ng=get32(b+16);const uchar*p=b+sym;for(uint i=0;i<nf+ng;i++,p+=SYMSZ)if(get32(p+32)!=0xffffffffu&&!(get32(p+36)&0x80000000u)&&needsymbol((const char*)p,i>=nf))return 1;return 0;}
+static int memberneeded(const uchar*b,int n){int sym=objectshape(b,n),width=b[3]=='3'?32:64;uint nf=get32(b+12),ng=get32(b+16);const uchar*p=b+sym;for(uint i=0;i<nf+ng;i++,p+=(width+12))if(get32(p+width)!=0xffffffffu&&!(get32(p+width+4)&0x80000000u)&&needsymbol((const char*)p,i>=nf))return 1;return 0;}
 static int archivepass(const uchar*b,int n,uchar*loaded){
     if(!isarchive(b,n))fail("invalid MXL1 archive");uint count=get32(b+4);if(!count||count>ARCH_MEMBERS)fail("archive member limit");int at=8,changed=0;
     for(uint i=0;i<count;i++){if(n-at<4)fail("truncated archive");uint z=get32(b+at);at+=4;if(z>(uint)(n-at)||z<OH)fail("invalid archive member extent");if(!loaded[i]&&memberneeded(b+at,z)){bytes(object,b+at,z);addobject(z);loaded[i]=1;changed=1;}at+=z;}
@@ -1146,7 +1250,7 @@ static void linkinputs(int first,int last,char**av){
 #define PP_ARENA 262144
 struct ppt { const char *s; int n, ws, line, pasteop; uint hide[PP_MACROS/32]; };
 struct ppv { struct ppt *p; int n,cap; };
-struct ppm { char name[32]; int active, fun, argc, variadic; char (*args)[32]; struct ppv body; };
+struct ppm { char name[64]; int active, fun, argc, variadic; char (*args)[32]; struct ppv body; };
 static struct ppm ppmac[PP_MACROS];
 static int ppnm,ppused,ppoutn,ppsteps;
 static char *ppout, *pparena;
@@ -1178,7 +1282,7 @@ static int ppbuiltin(struct ppt t){return ppiseq(t,"__LINE__")||ppiseq(t,"__FILE
 static int ppdefined(struct ppt t){return ppfind(t)>=0||ppbuiltin(t);}
 static int ppparam(struct ppm*m,struct ppt t){for(int i=0;i<m->argc;i++)if(ppiseq(t,m->args[i]))return i;return -1;}
 static void ppname(char*s,struct ppt t){if(!ppid(t)||t.n>31)pperr("invalid macro identifier");ppcopy(s,t.s,t.n);s[t.n]=0;}
-static void ppdefine(struct ppv*v,int first){if(first>=v->n)pperr("missing macro name");struct ppt name=v->p[first++];if(ppbuiltin(name))pperr("cannot redefine builtin macro");char buf[32];ppname(buf,name);int old=ppfind(name),id=old;struct ppm m={0};char names[PP_ARGS][32];m.args=names;m.active=1;copyname(m.name,buf);
+static void ppdefine(struct ppv*v,int first){if(first>=v->n)pperr("missing macro name");struct ppt name=v->p[first++];if(ppbuiltin(name))pperr("cannot redefine builtin macro");if(!ppid(name)||name.n>=64)pperr("invalid macro identifier");int old=ppfind(name),id=old;struct ppm m={0};char names[PP_ARGS][32];m.args=names;m.active=1;ppcopy(m.name,name.s,name.n);m.name[name.n]=0;
  if(first<v->n&&ppiseq(v->p[first],"(")&&!v->p[first].ws){m.fun=1;first++;if(first<v->n&&!ppiseq(v->p[first],")")){for(;;){if(first>=v->n||m.argc==PP_ARGS)pperr("macro parameter limit");struct ppt t=v->p[first++];if(ppiseq(t,"...")){m.variadic=1;copyname(m.args[m.argc++],"__VA_ARGS__");break;}if(ppparam(&m,t)>=0)pperr("duplicate macro parameter");ppname(m.args[m.argc++],t);if(first>=v->n||!ppiseq(v->p[first],","))break;first++;}}
  if(first>=v->n||!ppiseq(v->p[first++],")"))pperr("invalid macro parameter list");}
  for(int i=first;i<v->n;i++){struct ppt t=v->p[i];if(ppiseq(t,"##")&&(i==first||i==v->n-1))pperr("## at replacement boundary");if(m.fun&&ppiseq(t,"#")&&(i+1==v->n||ppparam(&m,v->p[i+1])<0))pperr("# requires macro parameter");pppush(&m.body,t);}
@@ -1321,7 +1425,7 @@ int main(int ac,char **av)
     if(mode==2){inittypes();linkinputs(first,last,av);elf();size=ip;}
     else if(mode==4){uchar*b=malloc(IMAGE_MAX);if(!b)fail("archive out of memory");size=makearchive(first,last,av,b);buf=b;}
     else{
-        inittypes();ppread(av[first],0);if(mode==3){size=ppoutn;buf=(const uchar*)ppout;if(!out)return send(1,buf,size)<0?1:0;}else{ppcopy(source,ppout,ppoutn+1);pos=begin=end=0;next();while(tok!=END)function();if(mode==1){size=makeobj();buf=object;}else{elf();size=ip;}}
+        inittypes();ppread(av[first],0);if(mode==3){size=ppoutn;buf=(const uchar*)ppout;if(!out)return send(1,buf,size)<0?1:0;}else{ppcopy(source,ppout,ppoutn+1);pos=begin=end=0;next();while(tok!=END)function();emitwide();if(mode==1){size=makeobj();buf=object;}else{elf();size=ip;}}
     }
     struct stat st;if(stat(out,&st)==0)fail("output already exists");
     int f=open(out,WR|CREATE|EXCL);if(f<0)fail("cannot create output");

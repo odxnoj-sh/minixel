@@ -23,6 +23,7 @@ struct sigaction_k { uint handler, mask, restorer; };
 struct sigcontext_k { struct frame frame; uint mask; uchar fp[512] __attribute__((aligned(16))); };
 struct proc {
 	int pid, parent, state, status, cwd, fd[NF], wakeio, retrying;
+    int root, fifo_pending, fifo_ready; /* inode root; pending fd plus one */
 	int pgid, sid, waitstatus, didexec, stopped_from, jobevent;
 	uint cloexec; /* per-descriptor flags, NF <= 32 */
     uint umask, uid, gid; /* effective identities */
@@ -38,7 +39,9 @@ struct proc {
     struct sigcontext_k sigcontext[SIGDEPTH];
 	uint brkbase, brkend;
 	int session, jobactive, cancelled, consolejob;
-	uint ticks, switches, wake, *pd, *pt;
+	uint ticks, ticks_hi, switches, wake, *pd, *pt;
+	unsigned long long child_ticks;
+	int nice, quantum_left;
 	struct frame *f;
 	char name[32], args[1536];
 	uchar fp[512] __attribute__((aligned(16)));
@@ -48,6 +51,7 @@ extern struct proc procs[NP], *cur;
 extern uint ticks, irqs[16], calls[NSYS], switches, memtotal, usable, used, limit;
 extern uint uptime_seconds;
 extern char cpu[16];
+extern char hostname[65];
 void fpinit(uint);
 void fpsave(struct proc *);
 void fprestore(struct proc *);
@@ -89,8 +93,11 @@ uint userpte(struct proc *, uint);
 int valid(uint, uint, int);
 int ustr(uint, char *, int);
 void fsinit(void);
+void fsclocktick(void);
+int rtcepoch(uint *);
 void inherit(struct proc *, struct proc *);
 void closeall(struct proc *);
+void fifo_cancel(struct proc *);
 void closeexec(struct proc *);
 int fsop(int, uint, uint, uint);
 int lookup(const char *);
@@ -131,7 +138,21 @@ int commit(void);
 int storageio(void *, uint);
 int snapshot(int);
 void storageinfo(struct buf *);
+int storageroot(void);
 extern int mounted;
+#include "netabi.h"
+extern int ethernet;
+void netinit(void);void netpoll(void);int netopen(int);void netclose(int);
+int netio(int,int,int,char*,uint,int*);void netinfo(struct buf*);
+int netdir(int,int,int);void networkfiles(void);
+void netirq(uint);
+int hwentropy(uint,uint);
+int socketcall(uint,uint,uint);
+int sockattach(int,int);
+int sockslot(uint,int *);
+void sockclose(int);
+int sockevents(int,int);
+int sockdata(int,int,char *,uint,int);
 extern uint schedules;int grow(int);
 int memcmp(const void*,const void*,uint);void rtcinfo(struct buf*);
 extern int hasfb,hasmouse,graphics;

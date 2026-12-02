@@ -7,11 +7,11 @@ struct token {
 };
 static char pool[3072], vars[20][128], *environment[21];
 static unsigned char pattern[sizeof(pool)];
-static int nv, status, interrupted;
+static int nv, status, interrupted, errexit;
 static int scriptfd=-1,scriptargc;static char**scriptargv;
 static int operator(char c)
 {
-	return c == '|' || c == '&' || c == ';' || c == '<' || c == '>';
+	return c == '|' || c == '&' || c == ';' || c == '<' || c == '>' || c == '\n';
 }
 
 static int namechar(char c)
@@ -57,9 +57,9 @@ static int tokens(char **src, struct token *t, int *end)
 			s++;
 		if (!*s || *s == '#')
 			break;
-		if (*s == ';' || (s[0] == '|' && s[1] == '|') || (s[0] == '&' && s[1] == '&')) {
+		if (*s == ';' || *s == '\n' || (s[0] == '|' && s[1] == '|') || (s[0] == '&' && s[1] == '&')) {
 			*end = *s;
-			s += *s == ';' ? 1 : 2;
+			s += (*s == ';' || *s == '\n') ? 1 : 2;
 			break;
 		}
 		if (n >= WORDS)
@@ -91,7 +91,7 @@ static int tokens(char **src, struct token *t, int *end)
             t[n++] = (struct token) { 0, op, fd, source };
             continue;
         }
-		t[n++] = (struct token) { d, 0 };
+		t[n++] = (struct token) { d, 0, 0, 0 };
 		int quote = 0;
 		while (*s && (quote || (*s != ' ' && *s != '\t' && !operator(*s)))) {
 			char c = *s++;int expand=!quote;
@@ -149,9 +149,14 @@ static int tokens(char **src, struct token *t, int *end)
 			return -1;
 		*d++ = 0;
 	}
-	if (*s == '#')
-		while (*s)
+	if (*s == '#') {
+		while (*s && *s != '\n')
 			s++;
+		if (*s) {
+			*end = '\n';
+			s++;
+		}
+	}
 	*src = s;
 	return n;
 }
@@ -201,8 +206,10 @@ static int matches(const char *p,const char *end,const char *s){
  const char *star=0,*again=0;
  while(*s){if(p<end&&pattern[p-pool]&&*p=='*'){star=++p;again=s;continue;}
  if(p<end&&((pattern[p-pool]&&*p=='?')||*p==*s)){p++;s++;continue;}
- if(!star)return 0;p=star;s=++again;}
- while(p<end&&pattern[p-pool]&&*p=='*')p++;return p==end;
+ if(!star)return 0;
+ p=star;s=++again;}
+ while(p<end&&pattern[p-pool]&&*p=='*')p++;
+ return p==end;
 }
 static int expandpath(char **av,int *argc,char *path,int used,const char *pat,int depth){
  if(depth>=20)return -1;
@@ -212,7 +219,7 @@ static int expandpath(char **av,int *argc,char *path,int used,const char *pat,in
  const char *end=pat;int wild=0;while(*end&&*end!='/'){wild|=pattern[end-pool];end++;}
  if(!wild){int n=end-pat+(*end=='/');if(n+used>=192)return -1;for(int j=0;j<n;j++)path[used+j]=pat[j];path[used+n]=0;return expandpath(av,argc,path,used+n,pat+n,depth+1);}
  path[used]=0;int fd=open(used?path:".",RD);if(fd<0)return 0;
- struct dirent d;int r=0;while(readdir(fd,&d)>0){if((d.name[0]=='.'&&*pat!='.')||!matches(pat,end,d.name))continue;
+ struct dirent60 d;int r=0;while(readdir(fd,&d)>0){if((d.name[0]=='.'&&*pat!='.')||!matches(pat,end,d.name))continue;
  int n=len(d.name);if(used+n+2>192){r=-1;break;}for(int j=0;j<n;j++)path[used+j]=d.name[j];if(*end)path[used+n++]='/';path[used+n]=0;
  if(expandpath(av,argc,path,used+n,end+!!*end,depth+1)<0){r=-1;break;}}
  close(fd);return r;
@@ -323,20 +330,52 @@ static int pipeline(struct token *t, int n)
 	return launched == k + 1 ? rc : 1;
 }
 
-static void line(char *s)
+/* Return nonzero when a noninteractive errexit shell must stop. */
+static int line(char *s)
 {
-	int sep = 0;interrupted=0;
+	int sep = 0;
+	interrupted = 0;
 	while (*s) {
 		struct token t[WORDS];
 		int next = 0, n = tokens(&s, t, &next);
 		if (n < 0) {
 			status = 2;
-			break;
+			return errexit;
 		}
-		if (n && !(sep == '&' && status) && !(sep == '|' && !status))
-			{status = pipeline(t, n);if(interrupted)break;}
-		sep = next;
+		if (n && !(sep == '&' && status) && !(sep == '|' && !status)) {
+			status = pipeline(t, n);
+			if (interrupted)
+				return errexit;
+			/* A status used by && or || is being tested, not fatal. */
+			if (errexit && status && next != '&' && next != '|')
+				return 1;
+		}
+		if (n || next != '\n')
+			sep = next;
 	}
+	return 0;
+}
+
+/* The supported option subset: -e, -c (also -ec/-ce), -i and --. */
+static int options(int ac, char **av, int *command, int *force)
+{
+	int i = 1;
+	*command = *force = 0;
+	for (; i < ac; i++) {
+		char *p = av[i];
+		if (eq(p, "--")) { i++; break; }
+		if (p[0] != '-' || !p[1]) break;
+		for (p++; *p; p++) {
+			if (*p == 'e') errexit = 1;
+			else if (*p == 'c') *command = 1;
+			else if (*p == 'i') *force = 1;
+			else return -1;
+		}
+		if (*command) { i++; break; }
+	}
+	if ((*command && (i == ac || *force)) || (*force && (i != ac || errexit)))
+		return -1;
+	return i;
 }
 
 #define PLEN 2
@@ -530,19 +569,27 @@ int main(int ac, char **av)
 {
 	for (char **p = env; *p; p++)
 		setvar(*p);
-	env = environment;scriptargc=ac>1?ac-1:ac;scriptargv=ac>1?av+1:av;
-	if (ac == 3 && eq(av[1], "-c")) {
-		line(av[2]);
+	env = environment;
+	int command, force, i = options(ac, av, &command, &force);
+	if (i < 0) {
+		put(2, "sh: invalid options or missing command\n");
+		return 2;
+	}
+	if (command) {
+		scriptargc = i + 1 < ac ? ac - i - 1 : 1;
+		scriptargv = i + 1 < ac ? av + i + 1 : av;
+		line(av[i]);
 		return status;
 	}
-	int force=ac==2&&eq(av[1],"-i");
-	int f = ac > 1 && !force ? open(av[1], RD) : 0;
+	scriptargc = i < ac ? ac - i : 1;
+	scriptargv = i < ac ? av + i : av;
+	int f = i < ac ? open(av[i], RD) : 0;
 	if (f < 0)
 		return 1;
-	scriptfd=f;int interactive=force||(ac==1&&S(ISATTY,0,0,0));
+	scriptfd = f;
+	int interactive = force || (i == ac && !errexit && S(ISATTY,0,0,0));
 	char buf[1024];
 	if(interactive&&!force)S(JOBCTL,JOB_REGISTER,1,0);
-	if (interactive) put(1,"Welcome to MINIXEL!\nType help for available commands.\n");
 	for (;;) {
 		if (interactive) {
 			put(1, "# ");
@@ -568,8 +615,9 @@ int main(int ac, char **av)
 		if (overflow) {
 			put(2, "line too long\n");
 			status = 2;
-		} else
-			line(buf);
+			if (errexit) return status;
+		} else if (line(buf))
+			return status;
 		if (r != 1)
 			return status;
 	}

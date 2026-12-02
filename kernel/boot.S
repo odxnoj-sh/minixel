@@ -1,5 +1,11 @@
-/* El Torito no-emulation boot. BIOS reads one 2048-byte sector into a
- * fixed low-memory buffer; protected mode copies it to the final address. */
+/* El Torito CD or HDD second stage. Each BIOS transfer supplies 2 KiB. */
+#ifdef DISK_BOOT
+#define BIOS_COUNT 4
+#define KERNEL_LBA 5
+#else
+#define BIOS_COUNT 1
+#define KERNEL_LBA 24
+#endif
 #if !defined(KBLOCKS) || !defined(KEND)
 #error KBLOCKS and KEND are required
 #endif
@@ -63,6 +69,11 @@ map:
  jmp fail
 done:
  mov %bp,0x4ffc
+#ifdef DISK_BOOT
+ movw $1,0x4ffa
+#else
+ movw $0,0x4ffa
+#endif
  test %bp,%bp
  jz fail
  /* Require a contiguous usable interval covering the image AND BSS.
@@ -112,7 +123,7 @@ nextregion:
  mov %ax,%es
 read:
  cld
- movw $1,packet+2
+ movw $BIOS_COUNT,packet+2
  mov $packet,%si
  mov drive,%dl
  mov $0x42,%ah
@@ -122,7 +133,7 @@ read:
  pop %es
  pop %ds
  jc fail
- cmpw $1,packet+2
+ cmpw $BIOS_COUNT,packet+2
  jne fail
  cli
  in $0x92,%al
@@ -157,7 +168,7 @@ resume:
  mov %ax,%gs
  cld
  sti
- incl packet+8
+ addl $BIOS_COUNT,packet+8
  decw blocks
  jnz read
  cli
@@ -241,5 +252,5 @@ blocks: .word KBLOCKS
 .align 4
 destination: .long 0x100000
 packet: .byte 16,0
-.word 1,0,0x1000
-.long 24,0
+.word BIOS_COUNT,0,0x1000
+.long KERNEL_LBA,0

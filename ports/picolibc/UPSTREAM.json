@@ -38,6 +38,11 @@
     ],
     "libc/src/pico_strnlen.c": [
       "libc/string/strnlen.c"
+    ],
+    "libc/src/pico_vinschen.c": [
+      "libc/string/strchrnul.c",
+      "libc/string/stpcpy.c",
+      "libc/string/stpncpy.c"
     ]
   },
   "audit": {
@@ -45,7 +50,7 @@
     "meaning": "Compile feasibility only; no runtime or conformance claim for the full upstream tree.",
     "result": "2374 C translation units discovered; 181 compiled, 1609 failed, 584 skipped as other-architecture on an unconfigured MCC audit. Failure is expected: the full tree needs generated configuration, target assembly, GNU extensions and OS glue."
   },
-  "binary_notice_sha256": "d763d0b94bb01dcc092179b6906b93d8eee20b9554701db0034e34bf9d77a75b",
+  "binary_notice_sha256": "2944701db482f24a13b75593f417a7b88c8c8472f23e1bea4f850b3b92bd38a5",
   "commit": "ef746a4b07128a243c6ba0980fd518abac901678",
   "commit_date": "2026-11-23T06:07:12Z",
   "files": {
@@ -99,6 +104,16 @@
       "git_blob": "008c8218fcbb0a6447f9373b37a6fa3ae661cf91",
       "sha256": "3e6d06f3c1dd09382e1c85cc685548bd117d51024cb49edc79dc5ebd8cb2a07a"
     },
+    "libc/string/stpcpy.c": {
+      "function": "stpcpy",
+      "git_blob": "ef3f92bd970d062f0b465665a160b12fdd8178c6",
+      "sha256": "8e955b3d87f888a8a06627a12c92853aef4563bf7f87a99bdd17055c3e94116a"
+    },
+    "libc/string/stpncpy.c": {
+      "function": "stpncpy",
+      "git_blob": "91eafa54cf040bc805fe2065df0be010dba42495",
+      "sha256": "b9c75949a9ef616e171bd1be113ba6f18a800877193b0cc1664a21fa77cc2d14"
+    },
     "libc/string/strcat.c": {
       "function": "strcat",
       "git_blob": "27aa7d9fb157200e2f2d14b913c2d3ecfbc234cd",
@@ -108,6 +123,11 @@
       "function": "strchr",
       "git_blob": "22cb737168521e4170510273602ff94ce6dc7aaa",
       "sha256": "7b2aa0401dceeca2783e114d7f6139662bd3b54ee85022db2e04fe636d63115d"
+    },
+    "libc/string/strchrnul.c": {
+      "function": "strchrnul",
+      "git_blob": "1cd963e3145385b80d217c3c6460f0bae1406653",
+      "sha256": "70ccd4ba81fe418aeed401d88ec5474a709b32fecab763ffeb5b7d11b5b715d4"
     },
     "libc/string/strcmp.c": {
       "function": "strcmp",

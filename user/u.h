@@ -10,7 +10,7 @@ int sys(int, uint, uint, uint);
 #define exec(p,a,e) S(EXEC,p,a,e)
 #define wait(p,s) S(WAIT,p,s,0)
 #define stat(p,s) S(STAT,p,s,0)
-#define readdir(f,d) S(READDIR,f,d,0)
+#define readdir(f,d) S(READDIR,f,d,1)
 #define dup(f,d) S(DUP,f,d,0)
 int len(const char *);
 int eq(const char *, const char *);

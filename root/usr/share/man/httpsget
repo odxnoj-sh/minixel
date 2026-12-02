@@ -1,0 +1,8 @@
+httpsget [-C ca.der] [-a IPv4] https://name[:port]/path
+Write a successful HTTP/1.x response body to stdout over TLS 1.2.
+Trust the single DER CA certificate in /etc/ca.der (ISRG Root X1), or
+select a different trusted CA with -C. Obtain this file from a trusted
+administrator. -a overrides DNS resolution; the URL name is still checked.
+The guest RTC must contain UTC. A CPU with RDRAND is required (QEMU -cpu max).
+Supported suites use ECDHE, RSA or ECDSA signatures, and AES-128-GCM.
+Chunked transfer encoding, redirects and IP-literal certificates are unsupported.

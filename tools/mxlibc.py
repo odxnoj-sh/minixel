@@ -8,7 +8,7 @@ ROOT=Path(__file__).resolve().parent.parent
 
 def compiler(d,sanitize=False):
     d=Path(d);d.mkdir(parents=True,exist_ok=True)
-    shim=runpy.run_path(str(ROOT/'tools/editorcompilertest.py'))['SHIM']
+    shim=runpy.run_path(str(ROOT/'tests/editorcompilertest.py'))['SHIM']
     (d/'shim.h').write_text(shim)
     (d/'host.c').write_text((ROOT/'user/mcc.c').read_text().replace('#include "u.h"','#include "shim.h"').replace('struct stat ','struct mxstat '))
     flags=['-O2'] if not sanitize else ['-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer','-no-pie']

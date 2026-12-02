@@ -6,7 +6,7 @@
 #define DT_CHR 2
 #define DT_DIR 4
 #define DT_REG 8
-struct dirent { unsigned int d_ino; unsigned char d_type; char d_name[32]; };
+struct dirent { unsigned int d_ino; unsigned char d_type; char d_name[61]; };
 typedef struct mx_dir DIR;
 DIR *opendir(const char *);
 DIR *fdopendir(int);

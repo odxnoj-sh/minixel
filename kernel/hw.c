@@ -508,6 +508,25 @@ static int rtcsample(int a[6])
     return rtcdecode(raw, mode, a);
 }
 
+int rtcepoch(uint *seconds)
+{
+    int a[6], prev[6], have=0;
+    static const uchar mdays[]={31,28,31,30,31,30,31,31,30,31,30,31};
+    for(int attempt=0;attempt<10;attempt++){
+        if(rtcsample(a)<0){have=0;continue;}
+        if(have&&!memcmp(a,prev,sizeof(a))){
+            uint days=0;
+            for(int y=1970;y<2000+a[0];y++)days+=365+(y%4==0&&(y%100!=0||y%400==0));
+            for(int m=1;m<a[1];m++)days+=mdays[m-1]+(m==2&&a[0]%4==0);
+            days+=a[2]-1;
+            *seconds=days*86400u+a[3]*3600u+a[4]*60u+a[5];
+            return 0;
+        }
+        memcpy(prev,a,sizeof(a));have=1;
+    }
+    return -1;
+}
+
 void rtcinfo(struct buf *b)
 {
     int a[6], prev[6], have = 0;
@@ -534,3 +553,25 @@ void rtcinfo(struct buf *b)
 }
 
 int inputready(int id){int serial=serial_available&&(sr!=sw||(in(0x3fd)&1));return id==7?mr!=mw:id==3?kr!=kw:id==4?(!serial_available||serial):kr!=kw||serial;}
+
+/* Publish bytes only after every RDRAND sample succeeds. */
+int hwentropy(uint addr,uint size)
+{
+    if(size>256)return -5;
+    if(!valid(addr,size,1))return -14;
+    if(!size)return 0;
+    uint a,b,c,d,words[64];
+    asm volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1));
+    if(!(c&(1u<<30)))return -38;
+    int result=0;
+    for(uint i=0;i<(size+3)/4;i++){
+        uchar ready;
+        int left=10;
+        do {asm volatile("rdrand %0; setc %1":"=r"(words[i]),"=qm"(ready)::"cc");}
+        while(!ready && --left);
+        if(!ready){result=-5;break;}
+    }
+    if(!result)memcpy((void*)addr,words,size);
+    memset(words,0,sizeof(words));
+    return result;
+}

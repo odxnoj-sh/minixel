@@ -75,10 +75,22 @@
 #define MX_SYS_READLINK 72
 #define MX_SYS_LSTATX 73
 #define MX_SYS_ATOP 74
+#define MX_SYS_GETPRIO 75
+#define MX_SYS_SETPRIO 76
+#define MX_SYS_CPUTIME 77
+#define MX_SYS_UTIMENS 78
+#define MX_SYS_FUTIMENS 79
+#define MX_SYS_CHROOT 80
+#define MX_SYS_MKFIFO 81
+#define MX_SYS_HOSTNAME 82
+#define MX_SYS_SOCKETCALL 83
+#define MX_SYS_GETENTROPY 84
+struct mx_cpu_time { unsigned int self_lo,self_hi,child_lo,child_hi; };
 #define MX_AT_FDCWD (-100)
 #define MX_AT_NOFOLLOW 1U
 #define MX_AT_FOLLOW 2U
 #define MX_AT_EACCESS 4U
 #define MX_AT_DIRECTORY 8U
+#define MX_AT_EMPTY 16U
 struct mxat_request { int op,dirfd,dirfd2; unsigned int path,b,c,flags; };
 #endif

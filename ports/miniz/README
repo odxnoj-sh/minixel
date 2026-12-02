@@ -9,9 +9,10 @@ Long identifier adaptation is performed on an isolated build copy; the
 upstream tree and MINIXEL compiler are not modified. All target objects
 must be compiled and linked by MCC; no GCC fallback is permitted.
 
-The actual upstream miniz compilation has not been verified in the
-assistant's container (source archive downloads blocked). The build tool
-reports per-translation-unit failures and never stages failed builds.
+The maintainer's ABI 82 run rebuilt the pinned upstream source through
+MCC and passed syscall-model zlib interoperability and malformed-input
+checks. Native final acceptance on the post-fix tree is still required.
+The build tool never stages failed builds.
 
 This CLI-only build omits three optional tinfl convenience functions which
 put a large decoder state on the stack (the core streaming decoder remains).
@@ -19,3 +20,12 @@ The source build includes the actual miniz compressor and inflater, not a
 replacement compression algorithm. The build gates staging on a small
 machine-code test and Python zlib interoperability test, if compilation
 succeeds. Full-size CLI and actual guest tests remain separate.
+
+Exact upstream commit for 3.0.2: 293d4db1b7d0ffee9756d035b9ac6f7431ef8492.
+Use a clean git checkout; mxports checks the commit and tracked modifications.
+
+Strict final acceptance requires --miniz --miniz-source and --final on
+mxnonnetgate.py. Rebuild verifies original source/license bytes against the
+pinned git tree; after a successful MCC build and syscall-model tests it
+stages the original license and a JSON provenance record with the binary
+SHA-256. An existing staged binary is not evidence of a fresh rebuild.

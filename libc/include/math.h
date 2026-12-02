@@ -13,4 +13,7 @@ double modf(double,double *); double round(double); long lround(double);
 double fmod(double,double); double fmin(double,double); double fmax(double,double); double fdim(double,double);
 double nextafter(double,double);
 double remainder(double,double);
+double hypot(double,double); double cbrt(double);
+double exp(double); double expm1(double); double log(double); double log1p(double);
+double log2(double); double log10(double);
 #endif

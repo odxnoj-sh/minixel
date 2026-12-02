@@ -761,7 +761,10 @@
   "license_file": "LICENSE",
   "minixel_additions": {
     "MINIXEL.md": {
-      "sha256": "d44f03769492f215193b415a6d224869eb1961ec9001030579d399b1de86cc7d"
+      "sha256": "ef176b51829353534f2d1ad7ecc9d85c011120401987d5ab902cefbf8454a32c"
+    },
+    "glue/cron.c": {
+      "sha256": "4ee54f7180356965221af95f6340a7409ddf175ef33cc7318cb3fe66e7abf813"
     },
     "glue/od.c": {
       "sha256": "19aba06d1b08f2994cfcdf88da33bab79a1bfb1bb5811c12085ba27b87f0f661"

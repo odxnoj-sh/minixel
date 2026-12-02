@@ -44,11 +44,11 @@ int uname(struct utsname *u)
     if(!u){errno=EINVAL;return -1;}
     memset(u,0,sizeof(*u));
     copyfield(u->sysname,sizeof(u->sysname),"/kern/version","MINIXEL");
-    /* /kern/version begins with "MINIXEL 0.3"; keep the product name only. */
+    /* /kern/version begins with "MINIXEL 0.4"; keep the product name only. */
     for(char *p=u->sysname;*p;p++)if(*p==' '){*p=0;break;}
-    copyfield(u->nodename,sizeof(u->nodename),"/kern/hostname","minixel");
-    snprintf(u->release,sizeof(u->release),"0.3");
-    snprintf(u->version,sizeof(u->version),"MINIXEL ABI 74");
+    if(gethostname(u->nodename,sizeof(u->nodename))<0)return -1;
+    snprintf(u->release,sizeof(u->release),"0.4");
+    snprintf(u->version,sizeof(u->version),"MINIXEL ABI 84");
     copyfield(u->machine,sizeof(u->machine),"/kern/arch","i686");
     return 0;
 }
@@ -113,23 +113,23 @@ int nanosleep(const struct timespec *req,struct timespec *rem)
     }
     return 0;
 }
-static unsigned long proc_ticks(void)
+static unsigned long long full_ticks(unsigned int lo,unsigned int hi)
 {
-    FILE *f=fopen("/proc/self/stat","r");
-    char b[128];
-    if(!f)return 0;
-    unsigned long t=0;
-    while(fgets(b,sizeof(b),f))if(!strncmp(b,"cpu_ticks ",10)){t=strtoul(b+10,0,10);break;}
-    fclose(f);
-    return t;
+    return ((unsigned long long)hi << 32) | lo;
+}
+static int read_cpu_time(struct mx_cpu_time *t)
+{
+    return mx_result(mx_call(MX_SYS_CPUTIME,(unsigned)t,0,0));
 }
 clock_t times(struct tms *t)
 {
-    unsigned long long t100=0;
-    if(t){memset(t,0,sizeof(*t));t->tms_utime=(clock_t)proc_ticks();}
-    FILE *f=fopen("/kern/uptime","r");
-    if(f){char b[64];while(fgets(b,sizeof(b),f))if(!strncmp(b,"ticks ",6)){t100=strtoull(b+6,0,10);break;}fclose(f);}
-    return (clock_t)t100;
+    if(t){
+        struct mx_cpu_time q;
+        if(read_cpu_time(&q)<0)return (clock_t)-1;
+        t->tms_utime=q.self_lo;t->tms_stime=0;
+        t->tms_cutime=q.child_lo;t->tms_cstime=0;
+    }
+    return (clock_t)mx_monoticks();
 }
 int getrlimit(int resource,struct rlimit *r)
 {
@@ -162,39 +162,53 @@ int setrlimit(int resource,const struct rlimit *r)
 }
 int getrusage(int who,struct rusage *u)
 {
-    if(!u){errno=EINVAL;return -1;}
+    struct mx_cpu_time q;
+    if(!u||(who!=RUSAGE_SELF&&who!=RUSAGE_CHILDREN)){errno=EINVAL;return -1;}
+    if(read_cpu_time(&q)<0)return -1;
+    unsigned long long t=who==RUSAGE_SELF?full_ticks(q.self_lo,q.self_hi):full_ticks(q.child_lo,q.child_hi);
     memset(u,0,sizeof(*u));
-    if(who==RUSAGE_SELF){unsigned long t=proc_ticks();u->ru_utime.tv_sec=t/100;u->ru_utime.tv_usec=(long)(t%100)*10000L;return 0;}
-    if(who==RUSAGE_CHILDREN)return 0;
-    errno=EINVAL;
-    return -1;
+    u->ru_utime.tv_sec=t/100ULL;u->ru_utime.tv_usec=(long)(t%100ULL)*10000L;
+    return 0;
 }
 int getpriority(int which,int who)
 {
-    (void)which;(void)who;
-    errno=ENOSYS;
-    return -1;
+    int r=mx_call(MX_SYS_GETPRIO,which,who,0);
+    if(r<0)return mx_result(r);
+    return r-20;
 }
 int setpriority(int which,int who,int prio)
 {
-    (void)which;(void)who;(void)prio;
-    errno=ENOSYS;
-    return -1;
+    int r=mx_call(MX_SYS_SETPRIO,which,who,prio);
+    /* The generic legacy result decoder treats -1 as unspecified I/O error. */
+    if(r==-EPERM){errno=EPERM;return -1;}
+    return mx_result(r);
 }
-/* The kernel has no persistent inode timestamps. Report that honestly. */
-int utimensat(int dirfd,const char *path,const struct timespec times[2],int flags)
-{
-    (void)dirfd;(void)path;(void)times;(void)flags;
-    errno=ENOSYS;
-    return -1;
+int futimens(int fd,const struct timespec times[2]){
+    int r=mx_call(MX_SYS_FUTIMENS,fd,(unsigned)times,0);
+    if(r==-EPERM){errno=EPERM;return -1;}return mx_result(r);
 }
-int futimens(int fd,const struct timespec times[2]){(void)fd;(void)times;errno=ENOSYS;return -1;}
-int utimes(const char *path,const struct timeval times[2]){(void)path;(void)times;errno=ENOSYS;return -1;}
-int futimes(int fd,const struct timeval times[2]){(void)fd;(void)times;errno=ENOSYS;return -1;}
-int utime(const char *path,const struct utimbuf *t){(void)path;(void)t;errno=ENOSYS;return -1;}
+static int timeval_times(const struct timeval *v,struct timespec *t){
+    for(int i=0;i<2;i++){
+        if(v[i].tv_usec<0||v[i].tv_usec>=1000000){errno=EINVAL;return -1;}
+        t[i].tv_sec=v[i].tv_sec;t[i].tv_nsec=v[i].tv_usec*1000;
+    }return 0;
+}
+int utimes(const char *path,const struct timeval times[2]){
+    struct timespec t[2];if(!times)return utimensat(AT_FDCWD,path,0,0);
+    if(timeval_times(times,t)<0)return -1;return utimensat(AT_FDCWD,path,t,0);
+}
+int futimes(int fd,const struct timeval times[2]){
+    struct timespec t[2];if(!times)return futimens(fd,0);
+    if(timeval_times(times,t)<0)return -1;return futimens(fd,t);
+}
+int utime(const char *path,const struct utimbuf *v){
+    struct timespec t[2];if(!v)return utimensat(AT_FDCWD,path,0,0);
+    t[0].tv_sec=v->actime;t[1].tv_sec=v->modtime;t[0].tv_nsec=t[1].tv_nsec=0;
+    return utimensat(AT_FDCWD,path,t,0);
+}
 int chmodat(int fd,const char *path,int mode,int flags){return fchmodat(fd,path,mode,flags);}
-int mknod(const char *path,int mode,unsigned int dev){(void)path;(void)mode;(void)dev;errno=ENOSYS;return -1;}
-int mkfifo(const char *path,int mode){(void)path;(void)mode;errno=ENOSYS;return -1;}
+int mknod(const char *path,int mode,unsigned int dev){if(!S_ISFIFO(mode)){errno=ENOSYS;return -1;}if(dev){errno=EINVAL;return -1;}return mkfifo(path,mode&0777);}
+int mkfifo(const char *path,int mode){return mx_result(mx_call(MX_SYS_MKFIFO,(unsigned)path,mode&0777,0));}
 
 /* Binary search tree implementation of the POSIX search.h subset. */
 static void *tree_find(const void *key,void *root,int (*cmp)(const void *,const void *),posix_tnode **parent,int *dir)
@@ -274,23 +288,38 @@ void tdestroy(void *root,void (*freefn)(void *)){destroy((posix_tnode *)root,fre
  * messages are appended to /var/log/messages. Failures leave errno set and
  * never pretend the message was delivered. */
 static int logmask=0xff;
-static int logfd=-1;
-void openlog(const char *ident,int option,int facility){(void)ident;(void)option;(void)facility;}
-void closelog(void){if(logfd>=0){close(logfd);logfd=-1;}}
+static int logfd=-1,logoption,logfacility=LOG_USER;
+static char logident[64];
+static int logopen(void){if(logfd<0)logfd=open("/var/log/messages",O_WRONLY|O_CREAT|O_APPEND,0644);return logfd;}
+void openlog(const char *ident,int option,int facility){
+    logoption=option;logfacility=facility&LOG_FACMASK;
+    if(!logfacility)logfacility=LOG_USER;
+    strlcpy(logident,ident?ident:"",sizeof(logident));
+    if(option&LOG_NDELAY)logopen();
+}
+void closelog(void){if(logfd>=0){close(logfd);logfd=-1;}logident[0]=0;logoption=0;logfacility=LOG_USER;}
 int setlogmask(int mask){int old=logmask;if(mask)logmask=mask;return old;}
 static const char *levelname(int p){static const char *n[]={"emerg","alert","crit","err","warning","notice","info","debug"};return n[p&7];}
+static int logwrite(int fd,const char *p,int n){
+    while(n){ssize_t w=write(fd,p,n);if(w<0&&errno==EINTR)continue;if(w<=0){if(!w)errno=EIO;return -1;}p+=w;n-=w;}
+    return 0;
+}
 void vsyslog(int priority,const char *fmt,va_list ap)
 {
     if((1<<(priority&7))&~logmask)return;
-    if(logfd<0)logfd=open("/var/log/messages",O_WRONLY|O_CREAT|O_APPEND,0644);
-    if(logfd<0)return;
-    char msg[512];
-    int n=vsnprintf(msg,sizeof(msg),fmt,ap);
-    if(n<0)return;
+    if(!(priority&LOG_FACMASK))priority|=logfacility;
+    char msg[512],tag[100],line[700];
+    int n=vsnprintf(msg,sizeof(msg),fmt,ap);if(n<0)return;
     if(n>=(int)sizeof(msg))n=sizeof(msg)-1;
-    char line[600];
-    int k=snprintf(line,sizeof(line),"<%d>%s: %.*s\n",priority,levelname(priority),n,msg);
-    if(k>0){if(k>(int)sizeof(line))k=sizeof(line);ssize_t w=write(logfd,line,k);(void)w;}
+    while(n>0&&msg[n-1]=='\n')msg[--n]=0;
+    if(logoption&LOG_PID)snprintf(tag,sizeof(tag),"%s[%d]",logident,getpid());
+    else strlcpy(tag,logident,sizeof(tag));
+    int k=snprintf(line,sizeof(line),"<%d>%s%s%s: %s\n",priority,levelname(priority),tag[0]?" ":"",tag,msg);
+    if(k<0)return;if(k>=(int)sizeof(line))k=sizeof(line)-1;
+    int fd=logopen();int saved=errno;
+    int bad=fd<0||logwrite(fd,line,k)<0;if(bad)saved=errno;
+    if((logoption&LOG_PERROR)||(bad&&(logoption&LOG_CONS)))logwrite(STDERR_FILENO,line,k);
+    if(bad)errno=saved;
 }
 void syslog(int priority,const char *fmt,...)
 {
@@ -301,7 +330,11 @@ long long strtoimax(const char *s,char **e,int b){return strtoll(s,e,b);}
 unsigned long long strtoumax(const char *s,char **e,int b){return strtoull(s,e,b);}
 intmax_t imaxabs(intmax_t v){return v<0?-v:v;}
 imaxdiv_t imaxdiv(intmax_t a,intmax_t b){imaxdiv_t r;r.quot=a/b;r.rem=a%b;return r;}
-int fchown(int fd,uid_t u,gid_t g){return fchownat(fd,".",u,g,0);}
+int fchown(int fd,uid_t u,gid_t g){
+    struct mxat_request a;a.op=MX_SYS_CHOWN;a.dirfd=fd;a.dirfd2=0;
+    a.path=(unsigned)"";a.b=u;a.c=g;a.flags=MX_AT_EMPTY;
+    return mx_result(mx_call(MX_SYS_ATOP,(unsigned)&a,0,0));
+}
 
 long sysconf(int name)
 {
@@ -316,7 +349,7 @@ long sysconf(int name)
     case _SC_HOST_NAME_MAX:return 64;
     case _SC_LOGIN_NAME_MAX:return 32;
     case _SC_PATH_MAX:return 192;
-    case _SC_NAME_MAX:return 31;
+    case _SC_NAME_MAX:return 60;
     case _SC_2_VERSION:return 200809L;
     case _SC_VERSION:return 200809L;
     case _SC_LINE_MAX:return 2048;
@@ -331,7 +364,7 @@ long pathconf(const char *path,int name)
     switch(name){
     case _PC_LINK_MAX:return 1024;
     case _PC_MAX_CANON:case _PC_MAX_INPUT:return 255;
-    case _PC_NAME_MAX:return 31;
+    case _PC_NAME_MAX:return 60;
     case _PC_PATH_MAX:return 192;
     case _PC_PIPE_BUF:return 4096;
     case _PC_CHOWN_RESTRICTED:return 1;
@@ -360,16 +393,9 @@ char *getlogin(void)
 int gethostname(char *name,size_t len)
 {
     if(!name||!len){errno=EINVAL;return -1;}
-    FILE *f=fopen("/kern/hostname","r");
-    if(!f)return -1;
-    size_t n=0;int c;
-    while((c=fgetc(f))!=EOF&&c!='\n'&&n+1<len)name[n++]=(char)c;
-    fclose(f);
-    if(!n)snprintf(name,len,"minixel");
-    else name[n]=0;
-    return 0;
+    return mx_result(mx_call(MX_SYS_HOSTNAME,(unsigned)name,len,0));
 }
-int sethostname(const char *name,size_t len){(void)name;(void)len;errno=ENOSYS;return -1;}
+int sethostname(const char *name,size_t len){int r=mx_call(MX_SYS_HOSTNAME,(unsigned)name,len,1);if(r==-1){errno=EPERM;return -1;}return mx_result(r);}
 
 int execl(const char *path,const char *arg,...)
 {
@@ -654,4 +680,4 @@ nextfmt:
     return (char *)s;
 }
 
-int chroot(const char *path){(void)path;errno=ENOSYS;return -1;}
+int chroot(const char *path){int r=mx_call(MX_SYS_CHROOT,(unsigned)path,0,0);if(r==-1){errno=EPERM;return -1;}return mx_result(r);}

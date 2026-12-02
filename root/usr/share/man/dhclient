@@ -1,0 +1,2 @@
+dhclient [-r] [ether0]
+Acquire an IPv4 DHCP lease, or release it with -r.

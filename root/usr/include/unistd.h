@@ -8,6 +8,7 @@ uid_t getuid(void); uid_t geteuid(void); gid_t getgid(void); gid_t getegid(void)
 int setuid(uid_t); int setgid(gid_t); int seteuid(uid_t); int setegid(gid_t);
 int getgroups(int,gid_t *); int chown(const char*,uid_t,gid_t);
 ssize_t read(int,void *,size_t); ssize_t write(int,const void *,size_t);
+int getentropy(void *,size_t);
 int close(int); int link(const char *,const char *); int unlink(const char *); int rmdir(const char *);
 int chdir(const char *); char *getcwd(char *,size_t); int isatty(int);
 int dup(int); int dup2(int,int); int pipe(int *);

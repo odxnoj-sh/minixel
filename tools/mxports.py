@@ -2,6 +2,8 @@
 """Build selected upstream ports using MCC, never a target GCC fallback."""
 import argparse, hashlib, json, os, re, shutil, subprocess, tempfile, zlib
 from pathlib import Path
+import sys
+sys.path.append(str(Path(__file__).resolve().parent.parent / "tests"))
 from mxlibc import ROOT, build, invoke
 from mxlibctest import Kernel
 from mccemu import CPU
@@ -20,6 +22,7 @@ SBASE_ALL=('basename','cal','cat','chgrp','chmod','chown','chroot','cksum',
  'sleep','sort','split','sponge','strings','sync','tail','tar','tee','test',
  'time','touch','tr','true','tsort','tty','uname','unexpand','uniq',
  'unlink','uudecode','uuencode','wc','which','whoami','xargs','xinstall','yes')
+MINIZ_REV='293d4db1b7d0ffee9756d035b9ac6f7431ef8492'
 MINIZ=('miniz.c','miniz_tdef.c','miniz_tinfl.c','miniz.h','miniz_common.h','miniz_tdef.h','miniz_tinfl.h','miniz_zip.h')
 # Keep comments, literals and include names untouched. Rewrite long identifier
 # tokens consistently in the isolated copy, including macro identifiers.
@@ -74,7 +77,7 @@ def sbase(mcc,crt,lib,d,names=None):
             return [compile_one(s/'glue/uniq.c',p)]
         if name=='seq':
             return [compile_one(s/'glue/seq.c',p)]
-        if name in ('rev','od'):
+        if name in ('rev','od','cron'):
             return [compile_one(s/f'glue/{name}.c',p)]
         if name=='make':
             for src in sorted((s/'make').glob('*.c')):
@@ -156,7 +159,18 @@ def sbtest(out):
     extended_finish(out)
 
 def miniz(mcc,crt,lib,d,upstream):
-    s=d/'miniz-src';s.mkdir();sources={n:(upstream/n).read_text() for n in MINIZ}
+    head=subprocess.check_output(['git','-C',str(upstream),'rev-parse','HEAD'],text=True).strip()
+    if head!=MINIZ_REV:raise RuntimeError('miniz source must be pinned at '+MINIZ_REV)
+    if subprocess.check_output(['git','-C',str(upstream),'status','--porcelain','--untracked-files=no'],text=True).strip():
+        raise RuntimeError('miniz tracked source is modified; use clean pinned checkout')
+    s=d/'miniz-src';s.mkdir()
+    original={}
+    for n in (*MINIZ,'LICENSE'):
+        data=(upstream/n).read_bytes()
+        committed=subprocess.check_output(['git','-C',str(upstream),'show',f'{MINIZ_REV}:{n}'])
+        if data!=committed:raise RuntimeError('miniz worktree differs from pinned blob: '+n)
+        original[n]=data
+    sources={n:original[n].decode('utf-8') for n in MINIZ}
     # The CMake-generated export header is not in the upstream source tree.
     sources['miniz_export.h']='#ifndef MINIZ_EXPORT_H\n#define MINIZ_EXPORT_H\n#define MINIZ_EXPORT\n#endif\n'
     sources['mz.c']=(ROOT/'ports/miniz/mz.c').read_text()
@@ -183,7 +197,7 @@ def miniz(mcc,crt,lib,d,upstream):
         if n.endswith('.c'):sources[n]='#include "mx_config.h"\n'+sources[n]
     sources,names=shorten(sources)
     for n,v in sources.items():(s/n).write_text(v)
-    (s/'identifier-map.json').write_text(json.dumps(names,indent=2)+'\n');(s/'source-sha256.json').write_text(json.dumps(sourcehash,indent=2)+'\n')
+    (s/'identifier-map.json').write_text(json.dumps(names,indent=2)+'\n');(s/'source-sha256.json').write_text(json.dumps({'revision':MINIZ_REV,'files':sourcehash,'upstream_sha256':{n:hashlib.sha256(v).hexdigest() for n,v in original.items()}},indent=2)+'\n')
     license=upstream/'LICENSE'
     if not license.is_file():raise RuntimeError('miniz LICENSE missing')
     shutil.copyfile(license,s/'LICENSE')
@@ -235,10 +249,40 @@ def mztest(exe):
     payload=b'MINIXEL\x00'*20+bytes(range(64))
     compressed=run('c',payload);assert zlib.decompress(compressed)==payload
     assert run('d',zlib.compress(payload,6))==payload
+    assert zlib.decompress(run('c',b''))==b''
+    assert run('d',zlib.compress(b''))==b''
+    run('d',zlib.compress(payload)[:-1],expected=1)
+    corrupt=bytearray(zlib.compress(payload));corrupt[-1]^=1
+    run('d',bytes(corrupt),expected=1)
     run('d',b'invalid',expected=1)
     run('d',zlib.compress(payload)+b'junk',expected=1)
     run('c',payload,existing=b'old',expected=1)
     print('miniz: zlib interoperability, malformed/trailing stream and output protection PASS (syscall model)',flush=True)
+
+def bearssl(mcc,crt,lib,d,archive):
+    import tarfile
+    digest='6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14'
+    if hashlib.sha256(archive.read_bytes()).hexdigest()!=digest:
+        raise RuntimeError('BearSSL 0.6 archive checksum mismatch')
+    with tarfile.open(archive) as tar:
+        tar.extractall(d,filter='data')
+    source=d/'bearssl-0.6'
+    objects=[]
+    flags=['-I',ROOT/'libc/include','-I',source/'inc','-I',source/'src']
+    # Use MCC's lazy archive linking. Each shard fits its 2 MiB object limit.
+    for f in sorted((source/'src').rglob('*.c')):
+        o=d/('br-'+f.stem+'.o')
+        invoke(mcc,'-c',*flags,f,'-o',o)
+        objects.append(o)
+    libs=[]
+    for i in range(0,len(objects),32):
+        libpart=d/f'bearssl-{i}.mxa'
+        invoke(mcc,'--archive',*objects[i:i+32],'-o',libpart)
+        libs.append(libpart)
+    app=d/'httpsget.o'
+    invoke(mcc,'-c',*flags,ROOT/'ports/bearssl/httpsget.c','-o',app)
+    invoke(mcc,'--link',app,crt,lib,*libs,'-o',d/'httpsget')
+    return {'httpsget':d/'httpsget'}
 
 def publish(out,dest,replace=False,strip_prefix=False,backup=False):
     if dest.is_symlink() or any(p.is_symlink() for p in dest.parents if p!=ROOT):
@@ -279,20 +323,33 @@ def publish(out,dest,replace=False,strip_prefix=False,backup=False):
 
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--only',choices=['sbase','miniz'],default='sbase');ap.add_argument('--miniz-source',type=Path);ap.add_argument('--stage',action='store_true');ap.add_argument('--replace-staged',action='store_true');ap.add_argument('--output-dir',type=Path);ap.add_argument('--all',action='store_true',help='build every non-network sbase command (isolated output only)');ap.add_argument('--sanitize',action='store_true');a=ap.parse_args()
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--only',choices=['sbase','miniz','bearssl'],default='sbase');ap.add_argument('--miniz-source',type=Path);ap.add_argument('--bearssl-archive',type=Path);ap.add_argument('--stage',action='store_true');ap.add_argument('--replace-staged',action='store_true');ap.add_argument('--output-dir',type=Path);ap.add_argument('--all',action='store_true',help='build every non-network sbase command (isolated output only)');ap.add_argument('--sanitize',action='store_true');a=ap.parse_args()
     if a.all and a.only!='sbase':ap.error('--all is for sbase')
     if a.all and (a.stage or not a.output_dir):ap.error('--all requires --output-dir and cannot stage')
     if a.replace_staged and not a.stage:ap.error('--replace-staged requires --stage')
     if a.stage and a.output_dir:ap.error('choose one output mode')
     if a.output_dir and a.only!='sbase':ap.error('--output-dir is for sbase')
     if a.output_dir and not (ROOT/a.output_dir).resolve().is_relative_to(ROOT/'build'):ap.error('--output-dir must be within build/')
+    if a.only=='bearssl' and not a.bearssl_archive:ap.error('--bearssl-archive is required')
     if a.only=='miniz' and a.miniz_source is None:ap.error('--miniz-source is required for miniz')
     # Keep build directories (including miniz's adapted source) for debugging.
     parent=ROOT/'build/ports';parent.mkdir(parents=True,exist_ok=True);d=Path(tempfile.mkdtemp(prefix=a.only+'-',dir=parent)).resolve();print('build directory:',d,flush=True)
     mcc,crt,lib=build(d,a.sanitize)
     if a.only=='sbase':out=sbase(mcc,crt,lib,d,SBASE_ALL if a.all else SBASE_DEFAULT);sbtest(out)
+    elif a.only=='bearssl':out=bearssl(mcc,crt,lib,d,a.bearssl_archive)
     else:out=miniz(mcc,crt,lib,d,a.miniz_source.resolve())
-    if a.stage:publish(out,ROOT/'root/bin',replace=a.replace_staged,backup=True)
+    if a.stage:
+        publish(out,ROOT/'root/bin',replace=a.replace_staged,backup=True)
+        if a.only=='miniz':
+            share=ROOT/'root/usr/share'
+            provenance=json.loads((d/'miniz-src/source-sha256.json').read_text())
+            provenance['binary_sha256']=hashlib.sha256(out['mz'].read_bytes()).hexdigest()
+            for name,data in [('miniz-license',(d/'miniz-src/LICENSE').read_bytes()),
+                              ('miniz-provenance.json',(json.dumps(provenance,indent=2)+'\n').encode())]:
+                with tempfile.NamedTemporaryFile(dir=share,delete=False) as f:
+                    temp=Path(f.name);f.write(data)
+                try:temp.chmod(0o644);os.replace(temp,share/name)
+                finally:temp.unlink(missing_ok=True)
     if a.output_dir:
         dest=(ROOT/a.output_dir).resolve()
         publish(out,dest,replace=True,strip_prefix=True)

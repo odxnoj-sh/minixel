@@ -65,3 +65,9 @@ adapted predecessors.  The full non-network collection can be built with:
 non-network command under the requested build directory using its plain
 upstream name and refuses `--stage`, so it cannot silently shadow native
 MINIXEL programs.  Only the curated default set is staged into `/bin`.
+
+* `glue/cron.c` fixes one-based month matching, wildcard-step offsets,
+  empty list items and reversed range rejection; validates config before
+  daemonizing and reaps exited jobs without treating stopped jobs as done.
+  It retains the upstream restricted grammar (no mixed ranges/lists, no
+  special @ forms, day-of-month and weekday both must match).

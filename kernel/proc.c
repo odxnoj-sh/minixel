@@ -179,6 +179,7 @@ static int clone(void)
 	inherit(p, cur);
 	p->brkbase=cur->brkbase;p->brkend=cur->brkend;
 	p->parent = cur->pid;
+	p->nice = cur->nice;
 	p->session = cur->session;
 	p->pgid = cur->pgid; p->sid = cur->sid; p->umask = cur->umask; p->uid=cur->uid; p->gid=cur->gid;
     p->ruid=cur->ruid;p->rgid=cur->rgid;p->suid=cur->suid;p->sgid=cur->sgid;
@@ -312,6 +313,7 @@ static int waitchild(int pid, uint dest, int extended, int options)
 		if (p->state == ZOMBIE) {
 			if (dest)
 				*(int *)dest = extended ? p->waitstatus : p->status;
+			cur->child_ticks += ((unsigned long long)p->ticks_hi << 32 | p->ticks) + p->child_ticks;
 			unproc(p->pid);
 			p->state = UNUSED;
 			return p->pid;
@@ -382,7 +384,7 @@ static void signal_queue(struct proc *p,int sig)
             restart=op==READ||op==WRITE||op==WAIT||op==WAITX||op==FLOCK;
         }
         if (p->retrying) { if(!restart)p->f->eip+=2; p->retrying=0; }
-        if(!restart)p->f->eax=(uint)-4;
+        if(!restart){fifo_cancel(p);p->f->eax=(uint)-4;}
         p->wakeio=0;p->poll_active=0;p->tty_read_active=0;
     }
 }
@@ -456,7 +458,7 @@ static void signal_deliver(void)
         if(cur->retrying){
             uint op=cur->f->eax;
             if(!(cur->sigflags[sig]&SA_RESTART_K) || !(op==READ||op==WRITE||op==WAIT||op==WAITX||op==FLOCK)){
-                cur->f->eip+=2;cur->f->eax=(uint)-4;cur->poll_active=0;
+                fifo_cancel(cur);cur->f->eip+=2;cur->f->eax=(uint)-4;cur->poll_active=0;
             }
             cur->retrying=0;cur->wakeio=0;cur->tty_read_active=0;
         }
@@ -478,6 +480,23 @@ static void signal_deliver(void)
     }
 }
 /* Sessions are identifiers only: no controlling-tty or job control yet. */
+char hostname[65]="minixel";
+static int hostop(uint a,uint b,uint c)
+{
+    if(c>1)return -22;
+    if(c){
+        if(cur->uid)return -1;
+        if(!b||b>64)return -22;
+        if(!valid(a,b,0))return -14;
+        const char *s=(void*)a;
+        for(uint j=0;j<b;j++)if((uchar)s[j]<33||(uchar)s[j]>126)return -22;
+        memcpy(hostname,s,b);hostname[b]=0;return 0;
+    }
+    uint n=len(hostname)+1;
+    if(b<n)return -36;
+    if(!valid(a,n,1))return -14;
+    memcpy((void*)a,hostname,n);return 0;
+}
 static struct proc *livepid(int pid)
 {
     if (!pid) return cur;
@@ -558,6 +577,54 @@ static int groupop(int op,uint n,uint addr)
     if(n)memcpy(cur->groups,ids,n*4);
     cur->ngroups=n;return 0;
 }
+/* Nice values are bounded. Every runnable process still gets a turn.
+ * Timer quantum 1..5 ticks, with default 3. Other IRQs may rotate earlier. */
+static int quantum(int nice)
+{
+    return 1 + (19 - nice) / 8;
+}
+static int priority_match(struct proc *p, uint which, uint who)
+{
+    if (!p->state || p->state==ZOMBIE) return 0;
+    if (which==0) return p->pid==(int)(who?who:(uint)cur->pid);
+    if (which==1) return p->pgid==(int)(who?who:(uint)cur->pgid);
+    return p->ruid==(who?who:cur->ruid);
+}
+static int priority_op(int op,uint which,uint who,int value)
+{
+    if (which>2 || who>2147483647u) return -22;
+    if (value < -20) value=-20;
+    if (value > 19) value=19;
+    int found=0,best=20;
+    /* Validate all selected processes before making group changes. */
+    for (int i=0;i<NP;i++) {
+        struct proc *p=procs+i;
+        if (!priority_match(p,which,who)) continue;
+        found=1;
+        if (p->nice<best) best=p->nice;
+        if (op==SETPRIO && cur->uid) {
+            if (cur->uid!=p->ruid && cur->uid!=p->uid) return -1;
+            if (value<p->nice) return -13;
+        }
+    }
+    if (!found) return -3;
+    if (op==GETPRIO) return best+20; /* no collision with negative errno */
+    for (int i=0;i<NP;i++) {
+        struct proc *p=procs+i;
+        if (!priority_match(p,which,who)) continue;
+        p->nice=value;
+        int q=quantum(value);
+        if (p->quantum_left>q) p->quantum_left=q;
+    }
+    return 0;
+}
+static int cpu_time(uint dst)
+{
+    if (!valid(dst,sizeof(struct mxcputime),1)) return -14;
+    *(struct mxcputime *)dst=(struct mxcputime){cur->ticks,cur->ticks_hi,
+        (uint)cur->child_ticks,(uint)(cur->child_ticks>>32)};
+    return 0;
+}
 static int dispatch(int op, uint a, uint b, uint c)
 {
 	char path[PATH];
@@ -576,6 +643,12 @@ static int dispatch(int op, uint a, uint b, uint c)
 		return 0;
 	case SBRK:return grow((int)a);
 	case MONOTICKS:return ticks;
+	case GETPRIO: case SETPRIO:return priority_op(op,a,b,(int)c);
+	case CPUTIME:return cpu_time(a);
+    case GETENTROPY:return hwentropy(a,b);
+    case SOCKETCALL:return socketcall(a,b,c);
+    case HOSTNAME:return hostop(a,b,c);
+    case CHROOT: case MKFIFO:return fsop(op,a,b,c);
 	case FSTAT: case READDIRX: case DIRREWIND: case RENAME:
 	case LSEEK:return fsop(op,a,b,c);
 	case GETPID:
@@ -592,7 +665,7 @@ static int dispatch(int op, uint a, uint b, uint c)
     case GETCRED: case SETCRED: case SETEID: return credential(op,a,b);
     case GETGROUPS: case SETGROUPS: return groupop(op,a,b);
     case TTYGET: case TTYSET: case TTYGETPGRP: case TTYSETPGRP:
-    case STATX: case FSTATX: case CHOWN: case ACCESSX: return fsop(op,a,b,c);
+    case STATX: case FSTATX: case CHOWN: case ACCESSX: case UTIMENS: case FUTIMENS: return fsop(op,a,b,c);
     case GETPPID: return cur->parent;
     case GETPGID: case GETSID: case SETPGID: case SETSID: return sessionop(op,a,b);
     case SIGSEND: return sigsend(a,b);
@@ -646,6 +719,8 @@ struct frame *trap(struct frame *f)
 		event(TIRQ, v - 32, 0, 0, 0);
 		if (v == 32) {
 			ticks++;
+            fsclocktick();
+            netpoll();
             serialpoll();
             for (int i=0;i<NP;i++) {
                 struct proc *p=procs+i;
@@ -659,8 +734,9 @@ struct frame *trap(struct frame *f)
 			}
             /* Recover pending controller bytes even if an IRQ edge was lost. */
             if(kbd_available&&(in(0x64)&1)){keyirq();wakeio();}
-			if ((f->cs & 3) == 3 && cur)
-				cur->ticks++;
+			if ((f->cs & 3) == 3 && cur) {
+				if (++cur->ticks==0) cur->ticks_hi++;
+			}
 			for (int i = 0; i < NP; i++)
 				if (procs[i].state == BLOCK
 				    && ((procs[i].wakeio==2 && inputready(0)) || (procs[i].wakeio==4 && ((procs[i].poll_timed && (int)(ticks-procs[i].poll_until)>=0) || (inputready(0)||inputready(7)))) || (procs[i].wakeio==5 && (int)(ticks-procs[i].tty_read_until)>=0) || ((procs[i].wakeio==0||procs[i].wakeio==3) && (int)(ticks - procs[i].wake) >= 0)))
@@ -670,6 +746,7 @@ struct frame *trap(struct frame *f)
 			keyirq();
 			wakeio();
 		}
+		netirq(v - 32);
 		if (v >= 40)
 			out(0xa0, 32);
 		out(0x20, 32);
@@ -683,6 +760,11 @@ struct frame *trap(struct frame *f)
 		panic("trap without runnable process");
 	cur->f = f;
 	if(v>=32&&v<48)consolebreak();
+	if(v==32 && cur->state==RUN && cur->quantum_left>1) {
+		cur->quantum_left--;
+		signal_deliver();
+		if(cur->state==RUN) return f;
+	}
 	if (v == 128) {
 		uint op = f->eax;
 		if (op && op < NSYS) {
@@ -729,6 +811,7 @@ struct frame *trap(struct frame *f)
 					fprestore(p);
 				}
 				cur = p;
+				p->quantum_left=quantum(p->nice);
 				activate(p);
 				kstack((uint)(p->stack + 1536));
 				signal_deliver();
