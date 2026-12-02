@@ -225,9 +225,6 @@ Preserve upstream licenses, notices and provenance when redistributing.
 
 Screenshots from earlier 0.3 development builds.
 
-![MINIXEL](images/01.png)
-
-![MINIXEL](images/02.png)
 
 ![MINIXEL](images/03.png)
 
