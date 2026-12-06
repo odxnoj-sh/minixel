@@ -245,13 +245,13 @@ Preserve upstream licenses, notices and provenance when redistributing.
 
 ## Screenshots
 
-Screenshots from earlier 0.3 development builds.
-
-
+![MINIXEL](images/01.png)
+![MINIXEL](images/02.png)
 ![MINIXEL](images/03.png)
-
 ![MINIXEL](images/04.png)
-
 ![MINIXEL](images/05.png)
-
 ![MINIXEL](images/06.png)
+
+### Kernel panic
+
+![Kernel panic](images/panic.png)
