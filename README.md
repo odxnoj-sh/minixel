@@ -249,9 +249,5 @@ Preserve upstream licenses, notices and provenance when redistributing.
 ![MINIXEL](images/02.png)
 ![MINIXEL](images/03.png)
 ![MINIXEL](images/04.png)
-![MINIXEL](images/05.png)
 ![MINIXEL](images/06.png)
-
-### Kernel panic
-
 ![Kernel panic](images/panic.png)
