@@ -220,6 +220,13 @@ int retry(void)
 	return cur->f->eax;
 }
 
+int retryat(uint until)
+{
+	if(cur->sigpending&~cur->sigmask)return -4;
+	cur->retrying=1;cur->state=BLOCK;cur->wakeio=3;cur->wake=until;cur->f->eip-=2;
+	return cur->f->eax;
+}
+
 static void signal_queue(struct proc *,int);
 static void die(struct proc *p, int rc)
 {

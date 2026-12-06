@@ -1,7 +1,7 @@
 #include "k.h"
-#define FRAMES 65536
+#define FRAMES (BASE / PAGE)
 static uchar avail[FRAMES / 8], busy[FRAMES / 8];
-static uint pd[1024] __attribute__((aligned(4096))), pt[64][1024] __attribute__((aligned(4096)));
+static uint pd[1024] __attribute__((aligned(4096)));
 uint memtotal, usable, used, limit;
 static uint vgapt[1024] __attribute__((aligned(4096)));
 static uint freehint;
@@ -64,12 +64,20 @@ void memory(void)
 			set(avail, i, 0);
 		if (bit(avail, i))
 			usable++;
-		if (i)
-			pt[i / 1024][i % 1024] =
-			    i *
-			    PAGE | ((i * PAGE >= 0x100000 && i * PAGE < (uint)readonly_end) ? 1 :
-				    3);
-		pd[i / 1024] = (uint)pt[i / 1024] | 3;
+	}
+	uint frame = limit;
+	for (uint base = 0; base < limit; base += 1024) {
+		while (frame && !bit(avail, frame - 1)) frame--;
+		if (!frame) panic("no identity table");
+		uint *table = (uint *)(--frame * PAGE);
+		set(avail, frame, 0);
+		usable--;
+		memset(table, 0, PAGE);
+		for (uint j = 0; j < 1024 && base + j < limit; j++) {
+			uint addr = (base + j) * PAGE;
+			if (addr) table[j] = addr | ((addr >= 0x100000 && addr < (uint)readonly_end) ? 1 : 3);
+		}
+		pd[base / 1024] = (uint)table | 3;
 	}
 	if (!usable)
 		panic("no usable frames");
@@ -78,6 +86,18 @@ void memory(void)
 	asm volatile ("mov %%cr0,%0":"=r" (cr));
 	cr |= 0x80010000;
 	asm volatile ("mov %0,%%cr0"::"r" (cr):"memory");
+	/* Exercise the last usable frame through the active identity map. */
+	while (frame && !bit(avail, frame - 1)) frame--;
+	if (!frame) panic("no free frame");
+	freehint = frame - 1;
+	volatile uint *probe = page();
+	if ((uint)probe != (frame - 1) * PAGE) panic("high frame allocation");
+	probe[1023] = (uint)probe;
+	if (probe[1023] != (uint)probe) panic("high frame access");
+	release((void *)probe);
+	if (page() != (uint *)probe || probe[1023]) panic("high frame reuse");
+	release((void *)probe);
+	freehint = 0;
 }
 
 int mapvga(uint physical)

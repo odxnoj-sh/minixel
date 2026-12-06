@@ -20,7 +20,7 @@ static void cooloff(uint ticks)
 int main(int ac,char **av)
 {
     (void)ac;(void)av;
-    char *args[]={"/bin/sh",0},*environment[]={"PATH=/bin","USER=root","SHELL=/bin/sh","HOME=/home","LANG=C","TERM=dumb","TMPDIR=/tmp",0};
+    char *args[]={"/bin/sh",0},*environment[]={"PATH=/bin:/usr/local/bin","USER=root","SHELL=/bin/sh","HOME=/home","LANG=C","TERM=dumb","TMPDIR=/tmp",0};
     uint delay=0;
     struct mxtermios baseline;
     int have_tty=S(TTYGET,0,&baseline,0)==0;

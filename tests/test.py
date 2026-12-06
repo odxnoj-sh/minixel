@@ -12,10 +12,11 @@ GREETING="Welcome to MINIXEL!\nType help for available commands.\n"
 def sha(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 class Guest:
-    def __init__(self,temp,ram=16,disk=None,network=False,cpu='pentium3'):
+    def __init__(self,temp,ram=16,disk=None,network=False,cpu='pentium3',timeout=20,lanfd=None,diskboot=False):
         self.qpath=Path(temp)/'qmp'
         self.first_prompt=True
-        self.p=subprocess.Popen(['qemu-system-i386','-accel','tcg','-cpu',cpu,'-m',str(ram)+'M','-cdrom',str(iso),'-boot','d','-display','none','-monitor','none','-serial','stdio','-no-reboot','-qmp',f'unix:{self.qpath},server=on,wait=off']+(['-netdev','user,id=lan','-device','rtl8139,netdev=lan,id=ether0'] if network else ['-nic','none'])+(['-drive',f'file={disk},format=raw,if=ide,index=0'] if disk else []),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        self.timeout=timeout
+        self.p=subprocess.Popen(['qemu-system-i386','-accel','tcg','-cpu',cpu,'-m',str(ram)+'M','-cdrom',str(iso),'-boot',('c' if diskboot else 'd'),'-display','none','-monitor','none','-serial','stdio','-no-reboot','-qmp',f'unix:{self.qpath},server=on,wait=off']+(['-netdev',('user,id=lan' if lanfd is None else f'socket,id=lan,fd={lanfd}'),'-device','rtl8139,netdev=lan,id=ether0'] if network else ['-nic','none'])+(['-drive',f'file={disk},format=raw,if=ide,index=0'] if disk else []),stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,pass_fds=(() if lanfd is None else (lanfd,)))
         self.sock=socket.socket(socket.AF_UNIX)
         for i in range(100):
             try:self.sock.connect(str(self.qpath));break
@@ -32,7 +33,7 @@ class Guest:
             if 'error' in msg:raise RuntimeError(msg)
             if 'return' in msg:return msg['return']
     def prompt(self):
-        out=b'';limit=time.monotonic()+20
+        out=b'';limit=time.monotonic()+self.timeout
         while not out.endswith(b'# '):
             remain=limit-time.monotonic()
             if remain<=0 or not select.select([self.p.stdout],[],[],remain)[0]:raise RuntimeError('prompt timeout '+repr(out[-300:]))
@@ -127,7 +128,7 @@ def installed_bin_names():
     return set(names)
 
 def namespace():
-    for path,names in [('/',('bin','dev','etc','home','kern','proc','tmp','usr','var')),('/var',('log','run')),('/bin',installed_bin_names()),('/dev',('cons','null','zero','kbd','serial','fb','mouse','vga','pts')),('/kern',('arch','boot','cpu','devices','files','frames','hostname','interrupts','memory','scheduler','storage','syscalls','trace','tracectl','uptime','version','power','rtc','heap','identity','limits','network','tracesummary'))]:
+    for path,names in [('/',('bin','dev','etc','home','kern','proc','tmp','usr','var')),('/var',('cache','db','log','run')),('/bin',installed_bin_names()),('/dev',('cons','null','zero','kbd','serial','fb','mouse','vga','pts')),('/kern',('arch','boot','cpu','devices','files','frames','hostname','interrupts','memory','scheduler','storage','syscalls','trace','tracectl','uptime','version','power','rtc','heap','identity','limits','network','tracesummary'))]:
         expect(set(g.cmd('ls '+path).splitlines()),set(names))
     procs=g.cmd('ls /proc').splitlines()
     assert '1' in procs and '2' in procs and len(procs)==3
@@ -299,11 +300,27 @@ def missing_home():
     with Guest(tmp,8,disk) as vm:
         expect(vm.prompt(),'')
         expect(vm.cmd('cat /home/d/f; cat /kern/storage'),'kept\nstate ready\nsubtree /home\ngeneration 1\ncapacity_bytes 1048576\n')
-from nettest import network
+from nettest import network, github_release, letsencrypt, dhcp_timer
+if _sys.argv[1:] == ['--mxp']:
+    from mxptest import run
+    run(Guest,expect,includes)
+    raise SystemExit(0)
 if _sys.argv[1:] == ['--network']:
     with tempfile.TemporaryDirectory() as tmp:
         network(Guest,tmp,expect,includes)
     print('Native RTL8139 networking PASS')
+    raise SystemExit(0)
+if _sys.argv[1:] == ['--dhcp-renewal']:
+    with tempfile.TemporaryDirectory() as tmp:
+        dhcp_timer(Guest,tmp,expect,includes)
+    raise SystemExit(0)
+if _sys.argv[1:] == ['--letsencrypt']:
+    with tempfile.TemporaryDirectory() as tmp:
+        letsencrypt(Guest,tmp,expect,includes)
+    raise SystemExit(0)
+if _sys.argv[1:] == ['--github-release']:
+    with tempfile.TemporaryDirectory() as tmp:
+        github_release(Guest,tmp,expect,includes)
     raise SystemExit(0)
 error=None
 try:

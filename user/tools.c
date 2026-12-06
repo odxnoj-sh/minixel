@@ -144,7 +144,9 @@ CMD(rm)
 }
 CMD(ln)
 {
-    return ac != 3 || S(LINK,av[1],av[2],0)<0;
+    if(ac==4&&eq(av[1],"-s"))return S(SYMLINK,av[3],av[2],0)<0;
+    if(ac!=3){put(2,"usage: ln [-s] source destination\n");return 2;}
+    return S(LINK,av[1],av[2],0)<0;
 }
 static int destination(char *out,const char *src,const char *dst)
 {

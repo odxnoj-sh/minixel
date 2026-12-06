@@ -364,6 +364,11 @@ static uchar keys[128];
 static uint kr, kw;
 static int shift,ctrl,extended;
 static uchar wmheld[128],extheld[128];
+static int wmkey(int c,int shifted){
+	int n=-1;
+	if(c>='a'&&c<='z')n=c-'a';else if(c>='0'&&c<='9')n=26+c-'0';else if(c=='\n')n=36;
+	return n<0?0:KEY_WM_BIND_BASE+n+(shifted?37:0);
+}
 static void keypush(int c)
 {
 	if (kw - kr < 128)
@@ -415,7 +420,9 @@ static void keybyte(int k)
 	if(k&128){wmheld[k&127]=0;return;}
 	if(k>=(int)sizeof(normal)||wmheld[k])return;
 	if(super&&graphics){
-		int code=0;
+		int code=wmkey(normal[k],shift!=0);
+		if(code){wmheld[k]=1;keypush(code);return;}
+		code=0;
 		switch(normal[k]){
 		case '\n':code=KEY_WM_NEW;break;case 'q':code=KEY_WM_CLOSE;break;
 		case 'm':code=KEY_WM_MIN;break;case 'f':code=KEY_WM_MAX;break;
@@ -552,7 +559,13 @@ void rtcinfo(struct buf *b)
     }
 }
 
-int inputready(int id){int serial=serial_available&&(sr!=sw||(in(0x3fd)&1));return id==7?mr!=mw:id==3?kr!=kw:id==4?(!serial_available||serial):kr!=kw||serial;}
+int inputready(int id){
+ if(id==7)return mr!=mw;
+ if(id==3)return kr!=kw;
+ if(id!=4&&kr!=kw)return 1;
+ if(!serial_available)return id==4;
+ return sr!=sw||(in(0x3fd)&1);
+}
 
 /* Publish bytes only after every RDRAND sample succeeds. */
 int hwentropy(uint addr,uint size)

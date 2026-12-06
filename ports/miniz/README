@@ -3,7 +3,9 @@ Fetch the exact tag with git, or pass its checked-out source path to the
 build script. ZIP/PNG-related public compatibility aliases, time and stdio
 are disabled where upstream feature flags allow. The frontend uses zlib
 streams, not ZIP archives or gzip files. Input/output sizes are deliberately
-bounded. The port does not overwrite existing output files.
+bounded. The port does not overwrite existing output files. For decompression, an
+optional fourth argument after d, input and output sets a smaller maximum
+output size in bytes. mxp uses a 2 MiB limit.
 
 Long identifier adaptation is performed on an isolated build copy; the
 upstream tree and MINIXEL compiler are not modified. All target objects

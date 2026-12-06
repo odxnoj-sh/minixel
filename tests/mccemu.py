@@ -175,13 +175,23 @@ class CPU:
                     m=self.take();self.put(self.operand(m),int(self.cond(ext)),1)
                 elif ext in (0xb6,0xb7,0xbe,0xbf):
                     m=self.take();o=self.operand(m);n=1 if ext in (0xb6,0xbe) else 2;v=self.get(o,n);r[(m>>3)&7]=(sx(v,n*8) if ext in (0xbe,0xbf) else v)&MASK
+                elif ext in (0xa5,0xad):
+                    m=self.take();o=self.operand(m);a=self.get(o);b=r[(m>>3)&7];n=r[1]&31
+                    if n:self.put(o,(a<<n|b>>(32-n)) if ext==0xa5 else (a>>n|b<<(32-n)))
                 elif ext==0xaf:
                     m=self.take();o=self.operand(m);i=(m>>3)&7;r[i]=(r[i]*self.get(o))&MASK
                 else:raise AssertionError(f'unsupported 0f {ext:02x} at {start:#x}')
-            elif op in (0x89,0x8b,0x88,0x8d,0x01,0x29,0x21,0x09,0x31,0x39,0x85,0x69,0x81,0x83,0xf7,0xd3):
+            elif op in (0xf6,0x87,0x11,0x89,0x8b,0x88,0x8d,0x01,0x29,0x21,0x09,0x31,0x39,0x85,0x69,0x81,0x83,0xf7,0xd3):
                 m=self.take();i=(m>>3)&7;o=self.operand(m)
                 if op==0x8d:assert not o[0];r[i]=o[1]
                 elif op in (0x89,0x88):self.put(o,r[i],1 if op==0x88 else width)
+                elif op==0x87:
+                    v=self.get(o);self.put(o,r[i]);r[i]=v
+                elif op==0xf6:
+                    assert i==0;self.setflags(self.get(o,1)&self.take())
+                elif op==0x11:
+                    a=self.get(o);b=r[i];v=a+b+self.flags[2]
+                    self.put(o,v);self.setflags(v,int(v>MASK),int(bool(~(a^b)&(a^v)&0x80000000)))
                 elif op==0x8b:r[i]=self.get(o,width)
                 elif op==0x69:r[i]=(self.get(o)*self.take(4))&MASK
                 elif op in (0x81,0x83):
@@ -197,6 +207,8 @@ class CPU:
                     a=self.get(o)
                     if i==2:self.put(o,~a)
                     elif i==3:self.put(o,self.sub(0,a))
+                    elif i==4:
+                        product=r[0]*a;r[0]=product&MASK;r[2]=product>>32
                     elif i in (6,7):
                         n=(r[2]<<32)|r[0];d=a
                         if i==7:n=sx(n,64);d=sx(d)

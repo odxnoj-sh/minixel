@@ -82,6 +82,19 @@ _nt_call = r'\bdamage_test\s*\(\s*\)\s*;'
 WM, _nt_count = _nt_re.subn(_nt_call, lambda m: 'nt_ui_test();font_modes_test();'+m.group(0), WM)
 if _nt_count != 1:
     raise RuntimeError('Expected exactly one damage_test invocation in generated C')
+WM = WM.replace('static void config_test(void){', '''static void bindings_test(void){
+ reset();for(int i=0;i<BIND_COUNT;i++)bindings[i]=(struct binding){0};defaultbindings();
+ char remap[]="bind.super+q = float",dup[]="bind.super+q = close",bad[]="bind.alt+x = close",app[]="bind.super+shift+x = launch:/bin/less";
+ assert(configline(remap)==0&&configline(dup)<0&&configline(bad)<0&&configline(app)==0);
+ for(int i=0;i<2;i++){windows[i]=(struct window){.pid=i+1,.lines=history+i*HISTORY*COLS};order[i]=i;}count=2;focus=0;resettiles();
+ assert(shortcut(KEY_WM_BIND_BASE+16)&&windows[0].floating);
+ int found=0;for(int i=0;i<BIND_COUNT;i++)if(bindings[i].key==KEY_WM_BIND_BASE+60)found=bindings[i].action==BA_LAUNCH&&eq(bindings[i].program,"/bin/less");
+ assert(found);puts("configurable keybindings, validation, override and application actions: PASS");
+}
+static void config_test(void){''')
+WM, _bind_count = _nt_re.subn(r'damage_test\s*\(\s*\)\s*;', 'bindings_test();damage_test();', WM, count=1)
+if _bind_count != 1:
+    raise RuntimeError('Expected one WM test entry point')
 with tempfile.TemporaryDirectory() as temp:
     tmp=Path(temp)
     font=bytes.fromhex((ROOT/'font/bunix.hex').read_text())

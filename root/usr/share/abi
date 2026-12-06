@@ -194,5 +194,10 @@ Socket creation uses fd for the address family. Operation IDs in netabi.h
 cover socket, bind, listen, accept, connect, sendto, recvfrom, shutdown,
 local and peer addresses, options and IPv4 DNS. The SDK supplies wrappers.
 IPv4 addresses use a 16-byte sockaddr_in with network-order port and address.
+There are six socket endpoints shared by all processes. An unaccepted
+connection occupies one endpoint. listen clamps its backlog to 1..5.
+A datagram endpoint queues four packets and drops new arrivals when full.
+A pending TCP connect expires after 15 seconds. poll reports POLLERR on
+failure. Read SO_ERROR to obtain and clear the pending errno.
 84 getentropy(dst,count). Up to 256 bytes from CPU RDRAND. ENOSYS if absent,
 EIO on repeated hardware failure or oversized requests, EFAULT on bad memory.

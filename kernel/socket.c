@@ -3,17 +3,20 @@
 #include "lwip/udp.h"
 #include "lwip/dns.h"
 
+#define UDP_QUEUE 4
+struct packet {struct pbuf *data;ip_addr_t from;ushort port;};
 struct endpoint {
-    int used, listening, connecting, connected, error, eof, shutwrite;
-    int child; /* queued child slot plus one */
+    int used, listening, connecting, connected, error, eof, shutread, shutwrite;
+    int child, nextchild, backlog; /* queue links are slot numbers plus one */
+    uint connect_until;
     struct tcp_pcb *tcp;
     struct udp_pcb *udp;
     struct pbuf *rx;
-    uint offset, query;
+    uint query;
     int dnsdone;
     ip_addr_t result;
-    ip_addr_t from;
-    ushort port;
+    struct packet packets[UDP_QUEUE];
+    unsigned head, count;
 };
 static struct endpoint ep[NETSLOTS];
 struct address {ushort family,port;uint ip,pad[2];};
@@ -39,15 +42,16 @@ static int errnum(err_t e)
 static void failed(void *arg,err_t e)
 {
     struct endpoint *s=arg;
-    s->tcp=0;s->error=s->connecting?111:errnum(e);s->connecting=0;s->connected=0;s->eof=1;
+    s->tcp=0;s->error=s->connecting&&e==ERR_RST?111:errnum(e);s->connecting=0;s->connected=0;s->eof=1;
     wakeio();
 }
 static err_t streamin(void *arg,struct tcp_pcb *pcb,struct pbuf *p,err_t err)
 {
     struct endpoint *s=arg;
-    (void)pcb;(void)err;
+    (void)err;
     if(!p)s->eof=1;
-    else if(s->rx)return ERR_MEM;
+    else if(s->shutread){tcp_recved(pcb,p->tot_len);pbuf_free(p);}
+    else if(s->rx)pbuf_cat(s->rx,p);
     else s->rx=p;
     wakeio();return ERR_OK;
 }
@@ -70,9 +74,11 @@ static err_t accepted(void *arg,struct tcp_pcb *pcb,err_t err)
 {
     struct endpoint *s=arg;
     if(!pcb||err!=ERR_OK)return ERR_MEM;
-    int slot=s->child?-1:allocslot();
+    int *tail=&s->child,queued=0;
+    while(*tail){queued++;tail=&ep[*tail-1].nextchild;}
+    int slot=queued<s->backlog?allocslot():-1;
     if(slot<0){tcp_abort(pcb);return ERR_ABRT;}
-    stream(ep+slot,pcb);ep[slot].connected=1;s->child=slot+1;wakeio();return ERR_OK;
+    stream(ep+slot,pcb);ep[slot].connected=1;*tail=slot+1;wakeio();return ERR_OK;
 }
 static err_t established(void *arg,struct tcp_pcb *pcb,err_t err)
 {
@@ -82,15 +88,36 @@ static err_t established(void *arg,struct tcp_pcb *pcb,err_t err)
 static void datagram(void *arg,struct udp_pcb *pcb,struct pbuf *p,const ip_addr_t *ip,u16_t port)
 {
     struct endpoint *s=arg;(void)pcb;
-    if(s->rx)pbuf_free(p);
-    else {s->rx=p;s->from=*ip;s->port=port;wakeio();}
+    if(s->count==UDP_QUEUE){pbuf_free(p);return;}
+    struct packet *packet=&s->packets[(s->head+s->count)%UDP_QUEUE];
+    packet->data=p;packet->from=*ip;packet->port=port;
+    s->count++;wakeio();
+}
+static void connectexpire(struct endpoint *s)
+{
+    if(!s->connecting||(int)(ticks-s->connect_until)<0)return;
+    if(s->tcp){tcp_ext_arg_set(s->tcp,0,0);tcp_arg(s->tcp,0);tcp_recv(s->tcp,0);tcp_err(s->tcp,0);tcp_sent(s->tcp,0);tcp_abort(s->tcp);}
+    s->tcp=0;s->connecting=0;s->connected=0;s->error=110;s->eof=1;wakeio();
+}
+void socktimeouts(void)
+{
+    for(int i=0;i<NETSLOTS;i++)connectexpire(&ep[i]);
 }
 void sockclose(int slot)
 {
     struct endpoint *s=ep+slot;
-    if(s->child)sockclose(s->child-1);
+    while(s->child){
+        int child=s->child-1;
+        s->child=ep[child].nextchild;sockclose(child);
+    }
     if(s->rx)pbuf_free(s->rx);
-    if(s->udp)udp_remove(s->udp);
+    if(s->udp){
+        while(s->count){
+            pbuf_free(s->packets[s->head].data);
+            s->head=(s->head+1)%UDP_QUEUE;s->count--;
+        }
+        udp_remove(s->udp);
+    }
     if(s->tcp){
         tcp_ext_arg_set(s->tcp,0,0);
         tcp_arg(s->tcp,0);
@@ -103,27 +130,35 @@ void sockclose(int slot)
 int sockevents(int slot,int mask)
 {
     struct endpoint *s=ep+slot;
+    connectexpire(s);
     int flags=s->error?MPOLLERR:0;
     if(s->eof)flags|=MPOLLHUP;
-    if(s->rx||s->child||s->eof)flags|=mask&MPOLLIN;
-    if(s->udp||s->error||(s->connected&&!s->shutwrite&&s->tcp&&tcp_sndbuf(s->tcp)))flags|=mask&MPOLLOUT;
+    if(s->rx||s->count||s->child||s->eof||s->shutread)flags|=mask&MPOLLIN;
+    if(s->udp||s->error||(s->connected&&!s->shutwrite&&s->tcp&&tcp_sndbuf(s->tcp)&&tcp_sndqueuelen(s->tcp)<TCP_SND_QUEUELEN))flags|=mask&MPOLLOUT;
     return flags;
 }
 static int waitio(int flags){return flags&NONBLOCK?-11:retry();}
 static int transfer(struct endpoint *s,int wr,char *buf,uint size,int flags,struct address *dst)
 {
-    if(s->error)return -s->error;
-    if(!s->udp&&!s->connected)return -107;
-    if(wr&&!s->udp&&!s->tcp)return -32;
-    if(wr&&s->shutwrite)return -32;
-    if(!wr){
-        if(!s->rx)return s->eof?0:waitio(flags);
-        uint n=s->rx->tot_len-s->offset;if(n>size)n=size;
-        pbuf_copy_partial(s->rx,buf,n,s->offset);s->offset+=n;
-        if(s->tcp)tcp_recved(s->tcp,n);
-        if(s->udp||s->offset==s->rx->tot_len){pbuf_free(s->rx);s->rx=0;s->offset=0;}
+    if(!wr&&s->udp&&s->count){
+        struct pbuf *p=s->packets[s->head].data;
+        uint n=size<p->tot_len?size:p->tot_len;
+        pbuf_copy_partial(p,buf,n,0);pbuf_free(p);
+        s->head=(s->head+1)%UDP_QUEUE;s->count--;
         return n;
     }
+    if(!wr&&s->rx){
+        uint n=size<s->rx->tot_len?size:s->rx->tot_len;
+        pbuf_copy_partial(s->rx,buf,n,0);
+        s->rx=pbuf_free_header(s->rx,n);
+        if(s->tcp)tcp_recved(s->tcp,n);
+        return n;
+    }
+    if(s->error)return -s->error;
+    if(!wr&&(s->eof||s->shutread))return 0;
+    if(!s->udp&&!s->connected)return -107;
+    if(!wr)return !size&&!s->udp?0:waitio(flags);
+    if(s->shutwrite||(!s->udp&&!s->tcp))return -32;
     if(s->udp){
         if(!dst&&!s->connected)return -89;
         if(size>1472)return -90;
@@ -139,7 +174,7 @@ static int transfer(struct endpoint *s,int wr,char *buf,uint size,int flags,stru
     if(size>tcp_sndbuf(s->tcp))size=tcp_sndbuf(s->tcp);
     if(!size)return waitio(flags);
     err_t e=tcp_write(s->tcp,buf,size,TCP_WRITE_FLAG_COPY);
-    if(e==ERR_MEM)return waitio(flags);
+    if(e==ERR_MEM)return flags&NONBLOCK?-11:retryat(ticks+25);
     if(e)return -errnum(e);
     tcp_output(s->tcp);return size;
 }
@@ -202,6 +237,7 @@ int socketcall(uint op,uint fd,uint argv)
     }
     int i=sockslot(fd,&flags);if(i<0)return i;
     struct endpoint *s=ep+i;
+    connectexpire(s);
     if(op==NS_RESOLVE)return resolve(s,a[0],a[1]);
     if(op==NS_SETOPT){
         if(a[0]!=6||a[1]!=1||!s->tcp||s->listening)return -92;
@@ -220,6 +256,8 @@ int socketcall(uint op,uint fd,uint argv)
     if(s->error&&op!=NS_RECV)return -s->error;
     if(op==NS_LISTEN){
         if(!s->tcp||s->connected||s->connecting)return -22;
+        int limit=(int)a[0];
+        s->backlog=limit<1?1:limit>=NETSLOTS?NETSLOTS-1:limit;
         if(s->listening)return 0;
         tcp_ext_arg_set(s->tcp,0,0);
         struct tcp_pcb *p=tcp_listen_with_backlog(s->tcp,1);
@@ -230,9 +268,11 @@ int socketcall(uint op,uint fd,uint argv)
         if(!s->listening)return -22;
         if(!s->child)return waitio(flags);
         int child=s->child-1;struct tcp_pcb *p=ep[child].tcp;
-        if(!p){s->child=0;sockclose(child);return -103;}
+        if(!p){s->child=ep[child].nextchild;sockclose(child);return -103;}
         if(a[0]&&outputaddr(a[0],a[1],p->remote_ip,p->remote_port)<0)return -14;
-        int r=sockattach(child,0);if(r>=0)s->child=0;return r;
+        int r=sockattach(child,0);
+        if(r>=0){s->child=ep[child].nextchild;ep[child].nextchild=0;}
+        return r;
     }
     if(op==NS_LOCAL||op==NS_PEER){
         int peer=op==NS_PEER;
@@ -245,9 +285,19 @@ int socketcall(uint op,uint fd,uint argv)
     if(op==NS_SHUTDOWN){
         if(!s->tcp||!s->connected)return -107;
         if(a[0]>2)return -22;
-        err_t e=tcp_shutdown(s->tcp,a[0]!=1,a[0]!=0);
-        if(!e){if(a[0]!=1)s->eof=1;if(a[0]!=0)s->shutwrite=1;}
-        return -errnum(e);
+        if(a[0]!=0&&!s->shutwrite){
+            err_t e=tcp_shutdown(s->tcp,0,1);
+            if(e)return -errnum(e);
+            s->shutwrite=1;
+        }
+        if(a[0]!=1){
+            s->shutread=1;
+            if(s->rx){
+                tcp_recved(s->tcp,s->rx->tot_len);
+                pbuf_free(s->rx);s->rx=0;
+            }
+        }
+        wakeio();return 0;
     }
     struct address addr;
     if(op==NS_BIND||op==NS_CONNECT||(op==NS_SEND&&a[3])){
@@ -264,18 +314,18 @@ int socketcall(uint op,uint fd,uint argv)
             if(s->udp){err_t e=udp_connect(s->udp,&ip,port);s->connected=!e;return -errnum(e);}
             if(s->listening||!s->tcp)return -22;
             if(s->connected)return flags&NONBLOCK?-106:0;
-            if(s->connecting)return flags&NONBLOCK?-114:retry();
+            if(s->connecting)return flags&NONBLOCK?-114:retryat(s->connect_until);
             err_t e=tcp_connect(s->tcp,&ip,port,established);
             if(e)return -errnum(e);
-            s->connecting=1;return flags&NONBLOCK?-115:retry();
+            s->connecting=1;s->connect_until=ticks+1500;return flags&NONBLOCK?-115:retryat(s->connect_until);
         }
     }
     if(op==NS_SEND||op==NS_RECV){
         if(a[2])return -95;
         if(!valid(a[0],a[1],op==NS_RECV))return -14;
-        if(op==NS_RECV&&a[3]&&s->rx&&!s->error&&(s->udp||s->tcp)){
-            ip_addr_t ip=s->udp?s->from:s->tcp->remote_ip;
-            if(outputaddr(a[3],a[4],ip,s->udp?s->port:s->tcp->remote_port)<0)return -14;
+        if(op==NS_RECV&&a[3]&&(s->count||(s->rx&&s->tcp))){
+            ip_addr_t ip=s->udp?s->packets[s->head].from:s->tcp->remote_ip;
+            if(outputaddr(a[3],a[4],ip,s->udp?s->packets[s->head].port:s->tcp->remote_port)<0)return -14;
         }
         return transfer(s,op==NS_SEND,(void*)a[0],a[1],flags,a[3]?&addr:0);
     }

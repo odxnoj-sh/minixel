@@ -37,7 +37,7 @@ int main(void){
  keybyte(0xe0);keybyte(0x4b);assert(keys[kr++]==KEY_WM_LEFT);keybyte(0xe0);keybyte(0xcb);
  keybyte(42);keybyte(0xe0);keybyte(0x4d);keybyte(0xe0);keybyte(0x4d);
  assert(keys[kr++]==KEY_WM_RESIZE_RIGHT);assert(keys[kr++]==KEY_WM_RESIZE_RIGHT);
- keybyte(0xe0);keybyte(0xcd);keybyte(0xaa);keybyte(0x14);assert(keys[kr++]==KEY_WM_FLOAT);
+ keybyte(0xe0);keybyte(0xcd);keybyte(0xaa);keybyte(0x14);assert(keys[kr++]==KEY_WM_BIND_BASE+19);
  keybyte(0xe0);keybyte(0xdb);assert(!super);
  puts("PS/2 signed motion, opposite movement, timeout, buttons, Super and resize scancodes: PASS");
 }

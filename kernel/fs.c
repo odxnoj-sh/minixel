@@ -344,7 +344,7 @@ void fsinit(void)
     stamp(nodes+1,7);
 	const char *dirs[] =
 	    { "/bin", "/dev", "/etc", "/home", "/kern", "/proc", "/tmp", "/usr", "/usr/share", "/usr/share/fonts",
-   "/usr/share/misc", "/usr/share/man", "/usr/include", "/usr/include/sys", "/usr/include/arpa", "/usr/include/netinet", "/usr/include/net", "/usr/lib", "/var", "/var/log", "/var/run", 0 };
+   "/usr/share/misc", "/usr/share/man", "/usr/include", "/usr/include/sys", "/usr/include/arpa", "/usr/include/netinet", "/usr/include/net", "/usr/lib", "/var", "/var/log", "/var/run", "/etc/mxp", "/etc/mxp/keys", "/var/db", "/var/db/mxp", "/var/cache", "/var/cache/mxp", "/usr/local", "/usr/local/bin", "/usr/local/lib", "/usr/local/share", 0 };
 	for (int i = 0; dirs[i]; i++)
 		if (add(dirs[i], DIR, 0755, 0) < 0)
 			panic("root directory");

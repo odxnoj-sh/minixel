@@ -25,7 +25,7 @@ def format_minix(f, start, blocks):
     # All on-disk objects are constructed before the image is published.
     entries = {'/': (0o40755, b'')}
     for name in ('bin', 'etc', 'home', 'usr', 'var', 'tmp', 'minixel',
-                 'dev', 'kern', 'proc', 'var/log', 'var/run'):
+                 'dev', 'kern', 'proc', 'var/log', 'var/run', 'etc/mxp', 'etc/mxp/keys', 'var/db', 'var/db/mxp', 'var/cache', 'var/cache/mxp', 'usr/local', 'usr/local/bin', 'usr/local/lib', 'usr/local/share'):
         entries['/' + name] = (0o41777 if name == 'tmp' else 0o40755, b'')
     entries['/.minixel-root'] = (0o100444, b'MINIXEL root v1\n')
     packed = (ROOT / 'build/root').read_bytes()

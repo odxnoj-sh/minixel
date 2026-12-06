@@ -15,7 +15,7 @@ static int termscale; /* 0 inherits UI scale until startup resolves it. */
 #define TS(n) ((n)*(termscale?termscale:scale))
 #define CW TS(termw)
 #define CH TS(termh)
-#define MENU_W U(122)
+#define MENU_W U(uiw*12+10)
 #define MENU_H (4*MENU_ROW-U(1))
 #define WINDOWS 4
 #define HISTORY 64
@@ -46,11 +46,18 @@ struct window {
 static struct window windows[WINDOWS];
 static int order[WINDOWS],count,focus=-1,mx,my,buttons,zoom=-1;
 static int menu,menux,menuy,dirty=1,running=1,failed;
-static int wallpaper,gap=2,ratio=55;
+static int wallpaper,gap=2,ratio=55,gridlayout;
 static int weights[3]={1000,1000,1000};
 static int layoutlocked,phase;
 static uint lasttick;
 static int drag=-1,dragmode,dragx,dragy,dragdx,dragdy;
+#define BIND_COUNT 96
+struct binding {uchar key,action,explicit;char program[128];};
+enum {BA_NONE,BA_TERM,BA_CLOSE,BA_MIN,BA_MAX,BA_NEXT,BA_PREV,BA_FLOAT,BA_UP,BA_DOWN,BA_LEFT,BA_RIGHT,BA_RUP,BA_RDOWN,BA_RLEFT,BA_RRIGHT,BA_LAUNCH,BA_RETILE,BA_RELOAD};
+static struct binding bindings[BIND_COUNT];
+static char launchpath[128],startupapp[128],floatapp[128];
+static int reloadpending,reloading;
+static int starts(const char *s,const char *p){while(*p)if(*s++!=*p++)return 0;return 1;}
 static int minw(void){return U(uifont?uiw*6+42:68);}
 static int minh(void){int h=CH+U(4);return TBAR+(h>U(24)?h:U(24));}
 static void canceldrag(void){drag=-1;dragdx=dragdy=0;}
@@ -445,6 +452,17 @@ static void resettiles(void){
  int height=H-BAR-2*GAP,width=W-2*GAP;
  if(!n){tile();return;}
  if(n==1){windows[ids[0]].slot=(struct rect){GAP,GAP,width,height};tile();return;}
+ if(gridlayout){
+  int bands=(n+1)/2;
+  for(int j=0;j<n;j++){
+   int band=j/2,ncols=n-band*2>1?2:1;
+   int cellw=width-(ncols-1)*GAP,cellh=height-(bands-1)*GAP,col=j%2;
+   int x=col*cellw/ncols,y=band*cellh/bands;
+   windows[ids[j]].slot=(struct rect){GAP+x+col*GAP,GAP+y+band*GAP,
+    (col+1)*cellw/ncols-x,(band+1)*cellh/bands-y};
+  }
+  tile();return;
+ }
  int master=clamp(width*ratio/100,minw(),width-GAP-minw()),stack=width-master-GAP;
  windows[ids[0]].slot=(struct rect){GAP,GAP,master,height};
  int usable=height-(n-2)*GAP,extra=usable-(n-1)*minh();if(extra<0)extra=0;
@@ -620,10 +638,10 @@ static void savecursor(void){
 }
 static void overlay(void){
  if(menu){fill(menux,menuy,MENU_W,MENU_H,BLACK);outline(menux,menuy,MENU_W,MENU_H,BORDER);
-  text(menux+U(5),menuy+U(4),"new msh",TEXT);fill(menux+1,menuy+MENU_ROW-U(1),MENU_W-2,1,BORDER);
+  text(menux+U(5),menuy+U(4),"terminal",TEXT);fill(menux+1,menuy+MENU_ROW-U(1),MENU_W-2,1,BORDER);
   text(menux+U(5),menuy+MENU_ROW+U(4),"console",TEXT);fill(menux+1,menuy+2*MENU_ROW-U(1),MENU_W-2,1,BORDER);
-  text(menux+U(5),menuy+2*MENU_ROW+U(4),"orbit",TEXT);fill(menux+1,menuy+3*MENU_ROW-U(1),MENU_W-2,1,BORDER);
-  text(menux+U(5),menuy+3*MENU_ROW+U(4),"beacon",TEXT);}
+  text(menux+U(5),menuy+2*MENU_ROW+U(4),"retile",TEXT);fill(menux+1,menuy+3*MENU_ROW-U(1),MENU_W-2,1,BORDER);
+  text(menux+U(5),menuy+3*MENU_ROW+U(4),"tile / float",TEXT);}
 }
 static void draw(int fb){
  update.count=0;update.pixels=(uint)pixels;
@@ -716,20 +734,27 @@ static int newterm(void){
  p=fork();
  if(!p){
   if(dup(a[0],0)<0||dup(b[1],1)<0||dup(b[1],2)<0)exit(126);
-  for(int j=3;j<24;j++)close(j);
+  for(int j=3;j<32;j++)close(j);
   if(S(JOBCTL,JOB_REGISTER,0,0)<0)exit(126);
-  char*args[]={"sh","-i",0};
-  exec("/bin/sh",args,env);put(2,"msh: exec failed\n");exit(127);
+  if(launchpath[0]){char*args[]={launchpath,0};exec(launchpath,args,env);}
+  else {char*args[]={"sh","-i",0};exec("/bin/sh",args,env);}
+  put(2,"msh: exec failed\n");exit(127);
  }
  close(a[0]);close(b[1]);
  if(p<0){close(a[1]);close(b[0]);goto done;}
  struct window*q=windows+i;*q=(struct window){.pid=p,.input=a[1],.output=b[0],.lines=history+i*HISTORY*COLS};
- for(int j=0;j<HISTORY*COLS;j++)q->lines[j]=0;
  order[count++]=i;zoom=-1;place(i);dirty=1;selectwin(i);
  done:
  if(allocframe()<0){running=0;failed=1;notice="wm: frame allocation failed";return -1;}
  if(p<0)return failterm("msh: pipe or fork failed");
  notice=0;return 0;
+}
+static int newapp(const char *path){
+ if(!path||path[0]!='/'||len(path)>=sizeof(launchpath))return failterm("wm: invalid application path");
+ for(int i=0;(launchpath[i]=path[i]);i++);
+ int r=newterm();launchpath[0]=0;
+ if(!r&&eq(path,floatapp)&&focus>=0&&!windows[focus].floating)togglefloat();
+ return r;
 }
 static int newtool(int kind){
  if(count==WINDOWS)return failterm("wm: window limit");
@@ -742,13 +767,12 @@ static void newline(struct window*q){
  q->row++;q->col=0;
  if(q->row-q->firstrow>=HISTORY)q->firstrow=q->row-HISTORY+1;q->length[q->row%HISTORY]=0;
  if(q->scroll)q->scroll=clamp(q->scroll+1,0,maxscroll(q));
- for(int j=0;j<COLS;j++)line(q,q->row)[j]=0;
 }
 static void output(struct window*q,uchar c){
  if(c=='\n'){newline(q);return;}if(c=='\r'){q->col=0;return;}
  if(c==8){if(q->col)q->col--;else if(q->row>oldest(q)){q->row--;q->col=q->length[q->row%HISTORY];}return;}
  if(c=='\t'){int n=8-q->col%8;while(n--)output(q,' ');return;}
- if(c==12){for(int i=0;i<HISTORY;i++){q->length[i]=0;for(int j=0;j<COLS;j++)line(q,i)[j]=0;}q->row=q->col=q->firstrow=0;q->scroll=0;return;}
+ if(c==12){for(int i=0;i<HISTORY;i++)q->length[i]=0;q->row=q->col=q->firstrow=0;q->scroll=0;return;}
  if(c<32)return;if(q->col>=COLS)newline(q);line(q,q->row)[q->col++]=c;
  if(q->col>q->length[q->row%HISTORY])q->length[q->row%HISTORY]=q->col;
 }
@@ -767,7 +791,7 @@ static void click(void){
  if(menu){
   int inside=mx>=menux&&mx<menux+MENU_W&&my>=menuy&&my<menuy+MENU_H;
   menu=0;dirty=1;
-  if(inside){if(my<menuy+MENU_ROW-U(1))newterm();else if(my<menuy+2*MENU_ROW-U(1))running=0;else if(my<menuy+3*MENU_ROW-U(1))newtool(1);else newtool(2);return;}
+  if(inside){if(my<menuy+MENU_ROW-U(1))newterm();else if(my<menuy+2*MENU_ROW-U(1))running=0;else if(my<menuy+3*MENU_ROW-U(1)){layoutlocked=0;resettiles();}else togglefloat();return;}
  }
  for(int i=0;i<WINDOWS;i++)if(windows[i].pid&&windows[i].hidden&&my>=H-BAR&&my<H&&mx>=U(4)+i*tabwidth()&&mx<U(4)+i*tabwidth()+tabwidth()-U(4)){selectwin(i);return;}
  int ids[WINDOWS],n=paintorder(ids);for(int z=n-1;z>=0;z--){int i=ids[z];
@@ -844,7 +868,25 @@ static void movewin(int direction){
  if(best<0)return;
  swaptiles(focus,best);
 }
+static int bindingaction(struct binding *b){
+ switch(b->action){
+ case BA_TERM:menu=0;newterm();return 1;
+ case BA_CLOSE:if(focus>=0)retire(focus,1);return 1;
+ case BA_MIN:if(focus>=0)minimize(focus);return 1;
+ case BA_MAX:if(focus>=0)togglemax(focus);return 1;
+ case BA_NEXT:cycle(1);return 1;case BA_PREV:cycle(-1);return 1;
+ case BA_FLOAT:togglefloat();return 1;
+ case BA_UP:case BA_DOWN:case BA_LEFT:case BA_RIGHT:movewin(KEY_WM_UP+b->action-BA_UP);return 1;
+ case BA_RUP:case BA_RDOWN:case BA_RLEFT:case BA_RRIGHT:{int d=KEY_WM_UP+b->action-BA_RUP,step=U(12);resizewin(d,d==KEY_WM_LEFT?-step:d==KEY_WM_RIGHT?step:0,d==KEY_WM_UP?-step:d==KEY_WM_DOWN?step:0);return 1;}
+ case BA_RETILE:canceldrag();layoutlocked=0;resettiles();dirty=1;return 1;
+ case BA_RELOAD:reloadpending=1;return 1;
+ case BA_LAUNCH:newapp(b->program);return 1;
+ }
+ return 0;
+}
 static int shortcut(uchar k){
+ for(int i=0;i<BIND_COUNT;i++)if(bindings[i].key==k&&bindings[i].action)return bindingaction(bindings+i);
+ if(k>=KEY_WM_BIND_BASE&&k<KEY_WM_BIND_BASE+74)return 1;
  if(k>=KEY_WM_NEW&&k<=KEY_WM_FLOAT)canceldrag();
  if(k==KEY_WM_FLOAT){togglefloat();return 1;}
  if(k>=KEY_WM_RESIZE_UP&&k<=KEY_WM_RESIZE_RIGHT){
@@ -864,6 +906,61 @@ static int shortcut(uchar k){
  return 0;
 }
 static int startup;
+static int keycode(const char *s,int shifted){
+ if(eq(s,"enter"))return KEY_WM_BIND_BASE+36+(shifted?37:0);
+ if(eq(s,"left"))return shifted?KEY_WM_RESIZE_LEFT:KEY_WM_LEFT;
+ if(eq(s,"right"))return shifted?KEY_WM_RESIZE_RIGHT:KEY_WM_RIGHT;
+ if(eq(s,"up"))return shifted?KEY_WM_RESIZE_UP:KEY_WM_UP;
+ if(eq(s,"down"))return shifted?KEY_WM_RESIZE_DOWN:KEY_WM_DOWN;
+ if(len(s)==1&&s[0]>='a'&&s[0]<='z')return KEY_WM_BIND_BASE+s[0]-'a'+(shifted?37:0);
+ if(len(s)==1&&s[0]>='0'&&s[0]<='9')return KEY_WM_BIND_BASE+26+s[0]-'0'+(shifted?37:0);
+ return -1;
+}
+static int actioncode(const char *s){
+ if(eq(s,"retile"))return BA_RETILE;if(eq(s,"reload"))return BA_RELOAD;
+ if(eq(s,"terminal"))return BA_TERM;if(eq(s,"close"))return BA_CLOSE;if(eq(s,"minimize"))return BA_MIN;
+ if(eq(s,"maximize")||eq(s,"fullscreen"))return BA_MAX;if(eq(s,"focus-next"))return BA_NEXT;if(eq(s,"focus-prev"))return BA_PREV;
+ if(eq(s,"float"))return BA_FLOAT;if(eq(s,"move-up"))return BA_UP;if(eq(s,"move-down"))return BA_DOWN;
+ if(eq(s,"move-left"))return BA_LEFT;if(eq(s,"move-right"))return BA_RIGHT;if(eq(s,"resize-up"))return BA_RUP;
+ if(eq(s,"resize-down"))return BA_RDOWN;if(eq(s,"resize-left"))return BA_RLEFT;if(eq(s,"resize-right"))return BA_RRIGHT;
+ return -1;
+}
+static int addbinding(int key,int action,const char *program,int explicit){
+ struct binding *b=0,*freebind=0;
+ for(int i=0;i<BIND_COUNT;i++){
+  if(bindings[i].action&&bindings[i].key==key){b=bindings+i;break;}
+  if(!bindings[i].action&&!freebind)freebind=bindings+i;
+ }
+ if(b&&(!explicit||b->explicit))return -1;if(!b)b=freebind;if(!b)return -1;
+ if(action==BA_LAUNCH){if(!program||program[0]!='/'||len(program)>=sizeof(b->program))return -1;for(int i=0;(b->program[i]=program[i]);i++);}
+ else b->program[0]=0;
+ b->key=key;b->action=action;b->explicit=explicit;return 0;
+}
+static int bindconfig(char *key,const char *value){
+ if(!starts(key,"bind."))return -1;
+ char *p=key+5,*name=0;int shift=0,super=0;
+ while(*p){char *part=p;while(*p&&*p!='+')p++;int last=!*p;if(!last)*p++=0;
+  if(eq(part,"super")){if(super)return -1;super=1;}
+  else if(eq(part,"shift")){if(shift)return -1;shift=1;}
+  else if(last){if(name)return -1;name=part;}
+  else return -1;
+ }
+ if(!super||!name||!*name)return -1;int code=keycode(name,shift);if(code<0)return -1;
+ int action=actioncode(value);const char *program=0;
+ if(starts(value,"launch:")){action=BA_LAUNCH;program=value+7;if(!*program)return -1;}
+ if(action<0)return -1;return addbinding(code,action,program,1);
+}
+static void defaultbindings(void){
+ addbinding(KEY_WM_BIND_BASE+17,BA_RELOAD,0,0);
+ addbinding(KEY_WM_BIND_BASE+36,BA_TERM,0,0);addbinding(KEY_WM_BIND_BASE+16,BA_CLOSE,0,0);
+ addbinding(KEY_WM_BIND_BASE+12,BA_MIN,0,0);addbinding(KEY_WM_BIND_BASE+5,BA_MAX,0,0);
+ addbinding(KEY_WM_BIND_BASE+9,BA_NEXT,0,0);addbinding(KEY_WM_BIND_BASE+10,BA_PREV,0,0);
+ addbinding(KEY_WM_BIND_BASE+19,BA_FLOAT,0,0);
+ addbinding(KEY_WM_BIND_BASE+7,BA_LEFT,0,0);addbinding(KEY_WM_BIND_BASE+11,BA_RIGHT,0,0);
+ addbinding(KEY_WM_BIND_BASE+20,BA_UP,0,0);addbinding(KEY_WM_BIND_BASE+18,BA_DOWN,0,0);
+ addbinding(KEY_WM_BIND_BASE+44,BA_RLEFT,0,0);addbinding(KEY_WM_BIND_BASE+48,BA_RRIGHT,0,0);
+ addbinding(KEY_WM_BIND_BASE+57,BA_RUP,0,0);addbinding(KEY_WM_BIND_BASE+55,BA_RDOWN,0,0);
+}
 static void usage(int fd){
  put(fd,"usage: wm [--defaults] [-r 640x480|1024x768|1280x720|1920x1080] [-s auto|1|2|3] [-b] [-a msh|orbit|beacon] [-w NAME|#RRGGBB|/path.ppm]\n");
 }
@@ -875,7 +972,14 @@ static int configline(char *p){
  while(*p==' '||*p=='\t'||*p=='=')p++;
  char *v=p;while(*p&&*p!=' '&&*p!='\t'&&*p!='\r')p++;
  if(*p){char c=*p;*p++=0;if(c!='#'){while(*p==' '||*p=='\t'||*p=='\r')p++;if(*p&&*p!='#')return -1;}}
- if(eq(k,"font")||eq(k,"font.terminal")){if(fontselect(v)<0)return -1;termexplicit=1;}
+ if(starts(k,"bind."))return bindconfig(k,v);
+ if(reloading&&!eq(k,"master")&&!eq(k,"gap")&&!eq(k,"layout"))return 0;
+ if(eq(k,"layout")){if(eq(v,"grid"))gridlayout=1;else if(eq(v,"master"))gridlayout=0;else return -1;}
+ else if(eq(k,"startup")||eq(k,"float.application")){
+  char *dest=eq(k,"startup")?startupapp:floatapp;
+  if(v[0]!='/'||len(v)>=sizeof(startupapp))return -1;
+  for(int i=0;(dest[i]=v[i]);i++);
+ }else if(eq(k,"font")||eq(k,"font.terminal")){if(fontselect(v)<0)return -1;termexplicit=1;}
  else if(eq(k,"font.ui")){
   int n=eq(v,"bunix")?0:eq(v,"terminal")?1:eq(v,"fixedsys")?2:-1;
   if(n<0)return -1;uifont=n;uiexplicit=1;
@@ -919,6 +1023,20 @@ static int config(const char *path,int optional){
  return 0;
 }
 
+static void reloadconfig(void){
+ struct binding saved[BIND_COUNT];
+ int oldgap=gap,oldratio=ratio,oldgrid=gridlayout;
+ for(int i=0;i<BIND_COUNT;i++){saved[i]=bindings[i];bindings[i]=(struct binding){0};}
+ defaultbindings();gap=2;ratio=55;gridlayout=0;reloading=1;
+ if(config("/etc/wm.conf",0)<0||config("/home/.wmrc",1)<0){
+  for(int i=0;i<BIND_COUNT;i++)bindings[i]=saved[i];
+  gap=oldgap;ratio=oldratio;gridlayout=oldgrid;notice="wm: reload failed";
+ }else{
+  if(gap!=oldgap||ratio!=oldratio||gridlayout!=oldgrid){canceldrag();layoutlocked=0;resettiles();}
+  notice=0;
+ }
+ reloading=reloadpending=0;dirty=1;
+}
 static int options(int ac,char**av){
  int mode=0,sc=0,wp=0,app=0;
  for(int i=1;i<ac;i++){
@@ -932,7 +1050,7 @@ static int options(int ac,char**av){
   }else if(eq(av[i],"-w")&&!wp&&i+1<ac){
    wp=1;if(setwall(av[++i])<0)return -1;
   }else if(eq(av[i],"-a")&&!app&&i+1<ac){app=1;const char*r=av[++i];
-   if(eq(r,"msh"))startup=0;else if(eq(r,"orbit"))startup=1;else if(eq(r,"beacon"))startup=2;else return -1;
+   startupapp[0]=0;if(eq(r,"msh"))startup=0;else if(eq(r,"orbit"))startup=1;else if(eq(r,"beacon"))startup=2;else return -1;
   }else if(eq(av[i],"-b")&&!banked){banked=1;
   }else if(eq(av[i],"-s")&&!sc&&i+1<ac){
    const char *r=av[++i];sc=1;
@@ -961,6 +1079,7 @@ static void animate(void){
 }
 int main(int ac,char**av){
  int defaults=ac>1&&eq(av[1],"--defaults");
+ defaultbindings();
  if(defaults){ac--;av++;}
  if(ac==2&&eq(av[1],"-h")){usage(1);return 0;}
  if(!defaults&&(config("/etc/wm.conf",0)<0||config("/home/.wmrc",1)<0)){put(2,"wm: invalid config\n");return 2;}
@@ -990,7 +1109,7 @@ int main(int ac,char**av){
   close(fb);put(2,"wm: display rejected selected resolution\n");return 1;
  }
  if(palettechanged&&write(fb,&palette,sizeof(palette))!=sizeof(palette)){close(fb);put(2,"wm: palette rejected\n");return 1;}
- if((startup?newtool(startup):newterm())<0){
+ if((startup?newtool(startup):startupapp[0]?newapp(startupapp):newterm())<0){
   while(count)retire(order[count-1],1);
   if(fb>=0)close(fb);
   put(2,"wm: insufficient memory or terminal unavailable\n");return 1;
@@ -1007,8 +1126,12 @@ int main(int ac,char**av){
    if(shortcut(k))continue;
    if(focus>=0){struct window*q=windows+focus;if(q->kind)continue;
     if(k==3&&S(JOBCTL,JOB_INTERRUPT,q->pid,0)>0){q->khead=q->ktail;continue;}
-    if(k==KEY_PGUP){q->scroll+=rows(q)>1?rows(q)-1:1;if(q->scroll>maxscroll(q))q->scroll=maxscroll(q);changed|=1u<<focus;fullwindow|=1u<<focus;continue;}
-    if(k==KEY_PGDN){q->scroll-=rows(q)>1?rows(q)-1:1;if(q->scroll<0)q->scroll=0;changed|=1u<<focus;fullwindow|=1u<<focus;continue;}
+    if(k==KEY_PGUP||k==KEY_PGDN){
+     int page=rows(q)-1;if(page<1)page=1;
+     int next=clamp(q->scroll+(k==KEY_PGUP?page:-page),0,maxscroll(q));
+     if(next!=q->scroll){q->scroll=next;changed|=1u<<focus;fullwindow|=1u<<focus;}
+     continue;
+    }
     if(q->scroll){q->scroll=0;changed|=1u<<focus;fullwindow|=1u<<focus;}enqueue(q,k);
    }
   }
@@ -1018,6 +1141,7 @@ int main(int ac,char**av){
      int row=q->row;output(q,buf[j]);if(row!=q->row||buf[j]==12)fullwindow|=1u<<i;
     }
     if(!q->hidden&&(zoom<0||zoom==i))changed|=1u<<i;}}}
+  if(running&&reloadpending)reloadconfig();
   if(running)animate();
   if(running&&(dirty||changed||pointerdirty||region))draw(fb);
   if(running)S(SLEEP,1,1,0);

@@ -1,18 +1,22 @@
 MINIXEL 0.4 / ABI 84
-2026-12-02
+2026-12-04
 
-Release candidate verification (before version-label changes):
-* Strict final acceptance PASS, 31 acceptance groups, no skipped suites,
-  889.4 seconds. Native shell boot at 8, 16 and 32 MiB.
-* MCC shared wide-helper relocation fix and compiler regression PASS.
-* Native MINIX V3 disk root, BIOS image installation, 60-byte names and
-  reboot persistence PASS twice with 32 MiB partitions.
-* RTL8139, IPv4 DHCP/DNS/ICMP/TCP/UDP, sockets and HTTP PASS.
-* Local TLS acceptance and public ISRG Root X1 test HTTPS PASS.
-* Main letsencrypt.org returned TLS I/O error 31; general web compatibility
-  is not established. Public negative-certificate tests not recorded.
-* Linux fsck.minix interoperability NOT RUN. No physical hardware or full
-  POSIX conformance claim. Re-run tests for the exact final public image.
+ABI 84 baseline and current development changes:
+* The development ISO passed 31 acceptance groups, including the 8 MiB
+  four-window workload. Linux fsck.minix passed on the guest disk partition.
+* Current targeted native QEMU networking passed: socket loopback and
+  RTL8139 DHCP, DNS, ICMP, TCP, HTTP and TLS regression paths.
+* Native HTTPS passed for letsencrypt.org, valid-isrgrootx1.letsencrypt.org
+  and the GitHub CLI release checksum manifest using the default CA bundle.
+* Current writable MINIX V3 and WM configuration focused regressions passed.
+* Native mxp: signed HTTPS indexes, offline archives, dependency handling,
+  upgrades, reverse-dependency checks, verification, cache cleanup and
+  reboot recovery on a persistent MINIX V3 image passed at 16 MiB.
+  The seven-package collection includes cal, calweek, make, paste, sed,
+  sha256sum and tsort. The native test uses two signed repositories.
+* Package failures exercised bad signatures, rollback, incompatible ABI,
+  invalid paths, file conflicts, interrupted transfer, ENOSPC and exhausted
+  inodes. Power-loss repair and real hardware remain unverified.
 
 ABI IDs 1..82 preserved; SOCKETCALL=83 and GETENTROPY=84 appended.
 Native MCC, selected Picolibc, sbase (25 default, 98 port inventory),

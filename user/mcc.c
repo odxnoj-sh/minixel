@@ -812,7 +812,37 @@ static void emitwide(void){
     defend[widefn]=ip;
 }
 static void widebinary(int op,int l,int r,int uns){
-    (void)l;extend(r);byte(0x52);byte(0x50);
+    (void)l;extend(r);
+    if(op=='*'){
+        /* EDX:EAX holds the right operand, [ESP+4]:[ESP] the left.
+         * Add the two low cross products to the high word of MUL. */
+        byte(0x59);                                /* pop ecx */
+        byte(0x0f);byte(0xaf);byte(0xd1);          /* imul edx,ecx */
+        byte(0x87);byte(0x14);byte(0x24);          /* xchg edx,[esp] */
+        byte(0x0f);byte(0xaf);byte(0xd0);          /* imul edx,eax */
+        byte(0x01);byte(0x14);byte(0x24);          /* add [esp],edx */
+        byte(0xf7);byte(0xe1);                     /* mul ecx */
+        byte(0x59);byte(0x01);byte(0xca);          /* pop ecx; add edx,ecx */
+        return;
+    }
+    if(op=='+'||op=='&'||op=='|'||op=='^'){
+        int lo=op=='+'?0x01:op=='&'?0x21:op=='|'?0x09:0x31;
+        byte(0x59);byte(lo);byte(0xc8);
+        byte(0x59);byte(op=='+'?0x11:lo);byte(0xca);
+        return;
+    }
+    if(op==SHL||op==SHR){
+        byte(0x89);byte(0xc1);byte(0x58);byte(0x5a); /* count in CL, operand in EDX:EAX */
+        byte(0xf6);byte(0xc1);byte(32);
+        int small=jump(0x84);
+        if(op==SHL){byte(0x89);byte(0xc2);byte(0x31);byte(0xc0);}
+        else{byte(0x89);byte(0xd0);if(uns){byte(0x31);byte(0xd2);}else byte(0x99);}
+        patch(small,ip);
+        byte(0x0f);byte(op==SHL?0xa5:0xad);byte(op==SHL?0xc2:0xd0);
+        byte(0xd3);byte(op==SHL?0xe0:uns?0xea:0xfa);
+        return;
+    }
+    byte(0x52);byte(0x50);
     stackaddr(8);imm(1,uns);byte(0x51);
     int code=op=='+'?1:op=='-'?2:op=='*'?3:op=='/'?4:op=='%'?5:op=='&'?6:op=='|'?7:op=='^'?8:op==SHL?9:op==SHR?10:op==EQ?11:op==NE?12:op=='<'?13:op==LE?14:op=='>'?15:16;
     imm(1,code);byte(0x51);byte(0x50);

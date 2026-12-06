@@ -14,11 +14,19 @@
 #endif
 static int error(const char *s){fprintf(stderr,"mz: %s\n",s);return 1;}
 int main(int argc,char **argv){
- if(argc!=4||(strcmp(argv[1],"c")&&strcmp(argv[1],"d")))return error("usage: mz c|d input output");
+ if(argc<4||argc>5||(strcmp(argv[1],"c")&&strcmp(argv[1],"d"))||(argc==5&&strcmp(argv[1],"d")))
+  return error("usage: mz c|d input output [inflate-limit]");
  int comp=!strcmp(argv[1],"c"),rc=1,fd=-1,created=0;
  struct stat st;unsigned char *src=NULL,*dst=NULL;FILE *in=NULL;
  if(stat(argv[2],&st)||!S_ISREG(st.st_mode)||st.st_size<0||(unsigned)st.st_size>(comp?MAX_RAW:MAX_INPUT))return error("invalid input or size");
  mz_ulong n=(mz_ulong)st.st_size,cap=comp?mz_compressBound(n):MAX_RAW,used=n;
+ if(argc==5){
+  cap=0;
+  for(const char *p=argv[4];*p;p++){
+   if(*p<'0'||*p>'9'||cap>(MAX_RAW-(unsigned)(*p-'0'))/10)return error("invalid inflate limit");
+   cap=cap*10+(*p-'0');
+  }
+ }
  if(!cap||cap>MAX_INPUT)return error("output limit");
  src=malloc(n?n:1);dst=malloc(cap);if(!src||!dst){error("out of memory");goto done;}
  in=fopen(argv[2],"rb");if(!in){error("open input failed");goto done;}

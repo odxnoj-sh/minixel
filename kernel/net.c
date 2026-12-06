@@ -4,6 +4,7 @@
 #include "lwip/etharp.h"
 #include "lwip/timeouts.h"
 #include "lwip/dhcp.h"
+#include "lwip/prot/dhcp.h"
 #include "lwip/dns.h"
 #include "lwip/tcp.h"
 #include "lwip/udp.h"
@@ -140,6 +141,7 @@ void netpoll(void)
 {
 	netif_poll_all();
 	sys_check_timeouts();
+	if(ticks%10==0)socktimeouts();
 	if (!ethernet)
 		return;
 	if((ticks%10)==0){int link=!(in(io+0x58)&4);if(link&&!netif_is_link_up(&nic))netif_set_link_up(&nic);else if(!link&&netif_is_link_up(&nic))netif_set_link_down(&nic);}
@@ -186,7 +188,6 @@ struct conn {
 	struct udp_pcb *u;
 	struct raw_pcb *r;
 	struct pbuf *pending;
-	uint offset;
 	ip_addr_t peer;
 	ushort port, seq;uint senttick,rtt,ttl;
 };
@@ -210,11 +211,10 @@ static err_t tcpin(void *arg, struct tcp_pcb *t, struct pbuf *p, err_t e)
 	(void) e;
 	if (!p)
 		c->eof = 1;
-	else {
-		if (c->pending)
-			return ERR_MEM;
+	else if (c->pending)
+		pbuf_cat(c->pending,p);
+	else
 		c->pending = p;
-	}
 	wakeio();
 	return ERR_OK;
 }
@@ -432,10 +432,7 @@ static int ctl(struct conn *c, char *s)
 
 static int netwait(struct conn *c)
 {
-	int rc = retry();
-	cur->wakeio = 3;
-	cur->wake = c->deadline;
-	return rc;
+	return retryat(c->deadline);
 }
 
 static int data(struct conn *c, int wr, char *d, uint n)
@@ -450,17 +447,16 @@ static int data(struct conn *c, int wr, char *d, uint n)
 	if (!wr) {
 		if (!c->pending)
 			return 0;
-		uint m = c->pending->tot_len - c->offset;
+		uint m = c->pending->tot_len;
 		if (n > m)
 			n = m;
-		pbuf_copy_partial(c->pending, d, n, c->offset);
-		c->offset += n;
-		if (c->t)
-			tcp_recved(c->t, n);
-		if (c->offset == c->pending->tot_len || c->kind != NTCP) {
+		pbuf_copy_partial(c->pending, d, n, 0);
+		if (c->kind == NTCP) {
+			c->pending = pbuf_free_header(c->pending,n);
+			if(c->t)tcp_recved(c->t,n);
+		} else {
 			pbuf_free(c->pending);
 			c->pending = 0;
-			c->offset = 0;
 		}
 		c->deadline = ticks + 1000;
 		return n;
@@ -527,7 +523,7 @@ int netio(int id, int slot, int wr, char *d, uint n, int *pos)
 			s[n - 1] = 0;
 		if(id==NIP&&eq(s,"release")){dhcp_release_and_stop(&nic);netif_set_addr(&nic,IP4_ADDR_ANY4,IP4_ADDR_ANY4,IP4_ADDR_ANY4);dns_setserver(0,IP_ADDR_ANY);}
 		else if (id == NIP && eq(s, "dhcp")) {
-			if (dhcp_start(&nic) != ERR_OK)
+			if ((dhcp_supplied_address(&nic)?dhcp_renew(&nic):dhcp_start(&nic)) != ERR_OK)
 				return -1;
 		} else if (id == NIP) {
 			char *m = s;
@@ -573,7 +569,11 @@ int netio(int id, int slot, int wr, char *d, uint n, int *pos)
 		netinfo(&b);
 	} else if(id==NTYPE){word(&b,"ethernet");} else if (id == NSTATUS) {
 		word(&b, (in(io + 0x58) & 4) ? "link down" : "link up");
-		word(&b, dhcp_supplied_address(&nic) ? "\nlease bound" : "\nlease unbound");
+		struct dhcp *lease=netif_dhcp_data(&nic);
+		int state=lease?lease->state:DHCP_STATE_OFF;
+		word(&b,state==DHCP_STATE_BOUND?"\nlease bound":
+		        state==DHCP_STATE_RENEWING?"\nlease renewing":
+		        state==DHCP_STATE_REBINDING?"\nlease rebinding":"\nlease unbound");
 	} else if (id == NIP) {
 		addr(&b, &nic.ip_addr);
 		word(&b, " ");

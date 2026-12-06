@@ -222,6 +222,16 @@ def graphical(Guest,tmp,ram,save=None):
         after=resources()
         assert after==before,f'WM resource leak: {before} -> {after}'
 
+        assert vm.cmd("printf 'layout=grid\\ngap=2\\n' >/home/.wmrc")==''
+        vm.p.stdin.write((cmd+'\n').encode());vm.p.stdin.flush()
+        settle(lambda im:focused(im,2,2),'reload session')
+        key('meta_l-ret')
+        settle(lambda im:focused(im,353,2),'master layout before reload')
+        key('meta_l-r')
+        settle(lambda im:near(pixel(im,330,7),136) and inactive(im,2,2),'live grid layout')
+        key('esc');assert cmd in vm.prompt()
+        assert resources()==before
+
 
 def resolutions(Guest,tmp,save=None):
     """Check mode selection, scaled bitmap glyphs, tiling and text restoration."""

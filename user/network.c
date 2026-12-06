@@ -1,5 +1,8 @@
 #include "u.h"
 #include "netabi.h"
+static void ncopy(void *vd,const void *vs,int n){char*d=vd;const char*s=vs;while(n--)*d++=*s++;}
+static char *nfind(const char*s,const char*t){for(;*s;s++){const char*a=s,*b=t;while(*a&&*b&&*a==*b)a++,b++;if(!*b)return (char*)s;}return 0;}
+static char *ncopystr(char*d,const char*s){char*r=d;while((*d++=*s++));return r;}
 static int get(const char *p, char *s, int n)
 {
 	int f = open(p, RD);
@@ -143,6 +146,16 @@ static int dname(const uchar *b, int size, int *off, char *out)
 	return -1;
 }
 
+static void address_text(char *result,const uchar *ip)
+{
+	result[0]=0;
+	for(int i=0;i<4;i++){
+		char part[4];decimal(part,ip[i]);
+		if(i)add(result,16,".");
+		add(result,16,part);
+	}
+}
+
 static int resolve(const char *name, const char *server, char *result)
 {
 	if (ipstr(name)) {
@@ -151,7 +164,17 @@ static int resolve(const char *name, const char *server, char *result)
 	}
 	char ip[32];
 	const char *port = "53";
-	if (server) {
+	if (!server) {
+		uchar answer[4];
+		uint args[5]={2,0,0,0,0};
+		int fd=S(SOCKETCALL,NS_SOCKET,2,args);
+		if(fd<0)return -1;
+		args[0]=(uint)name;args[1]=(uint)answer;
+		int r=S(SOCKETCALL,NS_RESOLVE,fd,args);close(fd);
+		if(r<0)return -1;
+		address_text(result,answer);return 0;
+	}
+	{
 		ip[0] = 0;
 		if (add(ip, 32, server))
 			return -1;
@@ -161,8 +184,7 @@ static int resolve(const char *name, const char *server, char *result)
 				port = s + 1;
 				break;
 			}
-	} else if (get("/net/dns", ip, 32) < 0)
-		return -1;
+	}
 	if (!ipstr(ip) || eq(ip, "0.0.0.0"))
 		return -1;
 	uchar q[512] = { 0 };
@@ -222,14 +244,7 @@ static int resolve(const char *name, const char *server, char *result)
 			return -1;
 		if (cl == 1 && eq(answer, expected)) {
 			if (type == 1 && bytes == 4) {
-				result[0] = 0;
-				for (int j = 0; j < 4; j++) {
-					char val[4];
-					decimal(val, q[off + j]);
-					if (j)
-						add(result, 16, ".");
-					add(result, 16, val);
-				}
+				address_text(result,q+off);
 				return 0;
 			}
 			if (type == 5) {
@@ -319,63 +334,187 @@ CMD(nc)
 }
 
 static int prefix(const char*s,const char*t){while(*t){int a=*s++,b=*t++;if(a>='A'&&a<='Z')a+=32;if(a!=b)return 0;}return 1;}
-static int response(int fd,int include,const char*file){
- char header[8192],data[1024];int h=0,n=0,k=0;
+struct httpin {int fd,n,pos;char data[1024];};
+static int httpbyte(struct httpin *in,char *c){
+ if(in->pos==in->n){in->n=read(in->fd,in->data,sizeof(in->data));in->pos=0;if(in->n<=0)return -1;}
+ *c=in->data[in->pos++];return 0;
+}
+static int httpline(struct httpin *in,char *s,int cap){
+ int n=0;char c,prev=0;
+ while(n<cap-1){
+  if(httpbyte(in,&c)<0)return -1;
+  s[n++]=c;
+  if(c=='\n'&&prev=='\r'){s[n-2]=0;return n-2;}
+  prev=c;
+ }
+ return -1;
+}
+static int httpwrite(int fd,const char *p,int n){
+ while(n){int k=write(fd,p,n);if(k<=0)return -1;p+=k;n-=k;}
+ return 0;
+}
+static int httpnumber(const char *p,int *value){
+ int n=0;if(!*p)return -1;
+ while(*p){if(*p<'0'||*p>'9'||n>(2147483647-(*p-'0'))/10)return -1;n=n*10+*p++-'0';}
+ *value=n;return 0;
+}
+static int httpreadline(struct httpin *in,char *line,int cap){
+ int n=httpline(in,line,cap);
+ if(n<0)return -1;
+ return n;
+}
+static int httpread(struct httpin *in,char *dst,int want){
+ int copied=0;
+ while(copied<want){
+  if(in->pos==in->n){in->n=read(in->fd,in->data,sizeof(in->data));in->pos=0;if(in->n<=0)return in->n<0?-1:copied;}
+  int n=in->n-in->pos;if(n>want-copied)n=want-copied;
+  ncopy(dst+copied,in->data+in->pos,n);in->pos+=n;copied+=n;
+ }
+ return copied;
+}
+static int httpbody(struct httpin *in,int out,int length,int chunked){
+ char buf[1024],line[64];
+ if(chunked){
+  for(;;){
+   if(httpreadline(in,line,sizeof(line))<0)return -1;
+   int size=0,digits=0;
+   for(char *p=line;*p&&*p!=';';p++){
+    int d=*p>='0'&&*p<='9'?*p-'0':*p>='a'&&*p<='f'?*p-'a'+10:*p>='A'&&*p<='F'?*p-'A'+10:-1;
+    if(d<0||size>(2147483647-d)/16)return -1;size=size*16+d;digits++;
+   }
+   if(!digits)return -1;
+   if(!size){
+    do {int n=httpreadline(in,line,sizeof(line));if(n<0)return -1;} while(line[0]);
+    return 0;
+   }
+   int left=size;
+   while(left){int want=left<(int)sizeof(buf)?left:(int)sizeof(buf);int n=httpread(in,buf,want);if(n<=0)return -1;
+    if(httpwrite(out,buf,n)<0)return -1;left-=n;}
+   char cr,lf;if(httpbyte(in,&cr)<0||httpbyte(in,&lf)<0||cr!='\r'||lf!='\n')return -1;
+  }
+ }
+ while(length!=0){
+  int want=length<0?(int)sizeof(buf):length<(int)sizeof(buf)?length:(int)sizeof(buf);
+  int n=httpread(in,buf,want);if(n<=0)return length<0&&n==0?0:-1;
+  if(httpwrite(out,buf,n)<0)return -1;
+  if(length>0)length-=n;
+ }
+ return 0;
+}
+static int response(int fd,int include,int out,char *location,int locsize){
+ struct httpin in={.fd=fd};char header[8192],line[1024],version[16];int h=0,status=0,length=-1,chunked=0;
  while(h<4||header[h-4]!='\r'||header[h-3]!='\n'||header[h-2]!='\r'||header[h-1]!='\n'){
- if(k==n){n=read(fd,data,sizeof(data));k=0;if(n<=0)return 1;}if(h==8191||data[k]==0)return 1;header[h++]=data[k++];}
- header[h]=0;if(h<16||(!prefix(header,"http/1.0 ")&&!prefix(header,"http/1.1 "))||header[9]!='2'||header[10]<'0'||header[10]>'9'||header[11]<'0'||header[11]>'9')return 1;
- int total=-1;char*p=header;while(*p){char*line=p;while(*p&&*p!='\r')p++;if(*p!='\r'||p[1]!='\n')return 1;*p=0;
- if(prefix(line,"content-length:")){char*v=line+15;while(*v==' '||*v=='\t')v++;int size=integer(v);if(size<0||(total>=0&&total!=size))return 1;total=size;}
- if(prefix(line,"transfer-encoding:"))return 1;*p='\r';p+=2;}
- int out=file?open(file,WR|CREATE|TRUNC):1;if(out<0)return 1;int bad=include&&send(out,header,h)<0;
- while(!bad){int m=n-k;if(total>=0&&m>total)m=total;if(send(out,data+k,m)<0){bad=1;break;}if(total>=0){total-=m;if(!total)break;}n=read(fd,data,sizeof(data));k=0;if(n<=0){bad=n<0||total>0;break;}}
- if(file)close(out);return bad;
+  if(h==sizeof(header)-1||httpbyte(&in,header+h)<0)return -1;h++;
+ }
+ header[h]=0;
+ int vlen=0;while(header[vlen]&&header[vlen]!=' '&&vlen<15){version[vlen]=header[vlen];vlen++;}
+ version[vlen]=0;
+ if((!eq(version,"HTTP/1.0")&&!eq(version,"HTTP/1.1"))||header[vlen]!=' ')return -1;
+ char *code=header+vlen+1;
+ if(code[0]<'0'||code[0]>'9'||code[1]<'0'||code[1]>'9'||code[2]<'0'||code[2]>'9'||code[3]!=' ')return -1;
+ status=(code[0]-'0')*100+(code[1]-'0')*10+code[2]-'0';
+ char *p=nfind(header,"\r\n");if(!p)return -1;p+=2;
+ while(*p&&*p!='\r'){
+  char *end=nfind(p,"\r\n");if(!end)return -1;
+  int n=end-p;if(n>=(int)sizeof(line))return -1;ncopy(line,p,n);line[n]=0;
+  if(prefix(line,"content-length:")){
+   char *v=line+15;while(*v==' '||*v=='\t')v++;int x;
+   if(httpnumber(v,&x)<0||(length>=0&&length!=x))return -1;length=x;
+  }else if(prefix(line,"transfer-encoding:")){
+   char *v=line+18;while(*v==' '||*v=='\t')v++;
+   if(!prefix(v,"chunked")||v[7])return -1;chunked=1;
+  }else if(prefix(line,"location:")){
+   char *v=line+9;while(*v==' '||*v=='\t')v++;int n=len(v);
+   while(n&&(v[n-1]==' '||v[n-1]=='\t'))v[--n]=0;
+   if(n>=locsize)return -1;ncopy(location,v,n+1);
+  }
+  p=end+2;
+ }
+ if(chunked&&length>=0)return -1;
+ if(status==301||status==302||status==303||status==307||status==308)return *location?1:-1;
+ if(status<200||status>=300)return -status;
+ if(include&&httpwrite(out,header,h)<0)return -1;
+ return httpbody(&in,out,length,chunked);
+}
+static int urlcopy(char *dst,int cap,const char *src){int n=len(src);if(n<=0||n>=cap)return -1;ncopy(dst,src,n+1);return 0;}
+#include "httpurl.h"
+static int httpsrun(char *url,char *temp,char *file,int include,int limit)
+{
+ if(include)return -1;
+ int channel[2];
+ if(S(PIPE,channel,0,0)<0)return -1;
+ int out=file?open(temp,WR|CREATE|EXCL):1;
+ if(out<0){close(channel[0]);close(channel[1]);return -1;}
+ char count[2]={(char)('0'+limit),0};
+ int pid=fork();
+ if(!pid){
+  close(channel[1]);
+  if(channel[0]!=0){if(dup(channel[0],0)<0)exit(126);close(channel[0]);}
+  if(file&&out!=1){if(dup(out,1)<0)exit(126);close(out);}
+  char *args[]={"/bin/httpsget","-R",count,"-",0};exec(args[0],args,env);exit(127);
+ }
+ close(channel[0]);
+ if(file)close(out);
+ int failed=pid<0||put(channel[1],url)<0;
+ close(channel[1]);
+ int status;
+ if(pid>=0&&(wait(pid,&status)<0||status))failed=1;
+ if(file){
+  if(!failed&&S(RENAME,temp,file,0)<0)failed=1;
+  if(failed)S(UNLINK,temp,0,0);
+ }
+ return failed?-1:0;
 }
 CMD(httpget)
 {
-	int headers=0,i=1;char *file=0;
- while(i<ac-1){if(eq(av[i],"-i"))headers=1;else if(eq(av[i],"-o")&&i+2<ac)file=av[++i];else return failure("usage: httpget [-i] [-o file] http://host/path",2);i++;}
- if(i!=ac-1)return failure("usage: httpget [-i] [-o file] http://host/path",2);
-	const char *scheme = "http://";
-	char *s = av[i];
-	while (*scheme)
-		if (*scheme++ != *s++)
-			return failure("httpget: invalid plain HTTP URL",2);
-	char host[128], port[8] = "80", ip[16];
-	int n = 0;
-	while (*s && *s != '/' && *s != ':') {
-		if (n == 127 || *s < 33)
-			return failure("httpget: invalid plain HTTP URL",2);
-		host[n++] = *s++;
-	}
-	host[n] = 0;
-	if (*s == ':') {
-		s++;
-		n = 0;
-		while (*s >= '0' && *s <= '9') {
-			if (n == 5)
-				return failure("httpget: invalid plain HTTP URL",2);
-			port[n++] = *s++;
-		}
-		port[n] = 0;
-		if (!n)
-			return failure("httpget: invalid plain HTTP URL",2);
-	}
-	if (*s && *s != '/')
-		return failure("httpget: invalid plain HTTP URL",2);
-	for (char *p = s; *p; p++)
-		if (*p < 33)
-			return failure("httpget: invalid plain HTTP URL",2);
-	if (resolve(host, 0, ip))
-		return failure("httpget: cannot resolve or connect",1);
-	struct chan c;
-	if (dial(&c, "tcp", ip, port))
-		return failure("httpget: cannot resolve or connect",1);
-	int r = put(c.fd, "GET ") || put(c.fd, *s ? s : "/") || put(c.fd, " HTTP/1.0\r\nHost: ")
-	    || put(c.fd, host) || put(c.fd, "\r\nConnection: close\r\n\r\n") ;
- if(!r)r=response(c.fd,headers,file);
-	done(&c);
-	return r?failure("httpget: request, response or output failed",1):0;
+ int headers=0,i=1;char *file=0;
+ while(i<ac-1){if(eq(av[i],"-i"))headers=1;else if(eq(av[i],"-o")&&i+2<ac)file=av[++i];else return failure("usage: httpget [-i] [-o file] URL",2);i++;}
+ if(i!=ac-1)return failure("usage: httpget [-i] [-o file] URL",2);
+ char url[768],host[192],path[512],port[8],ip[16],location[768],next[768],temp[256];
+ if(urlcopy(url,sizeof(url),av[i])<0)return failure("httpget: URL too long",2);
+ for(char*p=url;*p;p++)if((uchar)*p<33||(uchar)*p>126||*p=='#')return failure("httpget: invalid URL character",2);
+ if(file){int n=len(file);if(n>220)return failure("httpget: output path too long",2);
+  temp[0]=0;if(add(temp,sizeof(temp),file)||add(temp,sizeof(temp),".httpget.") )return failure("httpget: output path too long",2);
+  char pid[16];decimal(pid,S(GETPID,0,0,0));if(add(temp,sizeof(temp),pid))return failure("httpget: output path too long",2);
+ }
+ for(int redirects=0;redirects<=5;redirects++){
+  if(prefix(url,"https://")){int r=httpsrun(url,temp,file,headers,5-redirects);return r?failure("httpget: HTTPS request failed",1):0;}
+  if(!prefix(url,"http://"))return failure("httpget: unsupported URL scheme",2);
+  char *s=url+7;host[0]=0;
+  while(*s&&*s!='/'&&*s!='?'&&*s!='#'){
+   int hn=len(host);if(*s<33||*s>=127||hn>=(int)sizeof(host)-1)return failure("httpget: invalid URL authority",2);
+   host[hn]=*s;host[hn+1]=0;s++;
+  }
+  if(!host[0])return failure("httpget: empty host",2);
+  char *colon=0;for(char *p=host;*p;p++)if(*p==':')colon=p;
+  ncopystr(port,"80");
+  if(colon){*colon++=0;if(httpnumber(colon,&i)<0||i==0||i>65535)return failure("httpget: invalid port",2);decimal(port,i);}
+  s=url+7;while(*s&&*s!='/'&&*s!='?'&&*s!='#')s++;
+  if(*s=='#')return failure("httpget: invalid fragment",2);
+  if(*s=='?'){if(join(path,sizeof(path),"/",s))return failure("httpget: URL too long",2);}
+  else if(*s){if(urlcopy(path,sizeof(path),s)<0)return failure("httpget: URL too long",2);}
+  else ncopystr(path,"/");
+  location[0]=0;
+  if(resolve(host,0,ip)){put(2,"httpget: DNS lookup failed: ");put(2,host);put(2,"\n");return 1;}
+  struct chan c;if(dial(&c,"tcp",ip,port))return failure("httpget: connection failed",1);
+  int sent=put(c.fd,"GET ")||put(c.fd,path)||put(c.fd," HTTP/1.0\r\nHost: ")||put(c.fd,host);
+  if(!sent&&!eq(port,"80"))sent=put(c.fd,":")||put(c.fd,port);
+  if(!sent)sent=put(c.fd,"\r\nConnection: close\r\n\r\n");
+  int out=1;
+  if(file){out=open(temp,WR|CREATE|EXCL);if(out<0){done(&c);return failure("httpget: cannot create temporary file",1);}}
+  int r=sent?-1:response(c.fd,headers,out,location,sizeof(location));
+  done(&c);if(file)close(out);
+  if(r==1){
+   if(file)S(UNLINK,temp,0,0);
+   if(redirects==5)return failure("httpget: redirect limit exceeded",1);
+   if(httpredirect(next,sizeof(next),url,location)<0)return failure("httpget: invalid redirect location",1);
+   ncopystr(url,next);continue;
+  }
+  if(r<0){if(file)S(UNLINK,temp,0,0);if(r<=-400){put(2,"httpget: HTTP status ");number(2,-r);put(2,"\n");return 1;}return failure("httpget: invalid or interrupted response",1);}
+  if(file&&S(RENAME,temp,file,0)<0){S(UNLINK,temp,0,0);return failure("httpget: cannot install output file",1);}
+  return 0;
+ }
+ return failure("httpget: redirect limit exceeded",1);
 }
 
 int main(int ac, char **av)

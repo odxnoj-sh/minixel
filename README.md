@@ -76,12 +76,26 @@ SDL_VIDEODRIVER=wayland qemu-system-i386 \
 The serial console accepts pasted commands and mirrors text output. `help`,
 `fetch`, `mem`, `ps`, `ls /kern`, `cat /usr/share/abi` and `man` are useful
 starting points. `wm` opens the graphical environment; Escape returns to text
-mode. Super+Enter opens a terminal, Super+Q closes it, Super+T toggles floating
-mode. See `man wm` for configuration and additional controls.
+mode. Default WM bindings are Super+Enter (terminal), Super+Q (close), Super+M
+(minimize), Super+F (maximize), Super+J/K (focus cycle), Super+T (floating),
+Super+H/L/U/S (move), and Super+Shift+H/L/U/S (resize). Super+arrows also
+move and Super+Shift+arrows resize. Escape exits the WM. Super+R reloads bindings, gap, master and layout.
+Use layout = grid for two windows per row, or layout = master for the
+default master-stack arrangement. startup = /absolute/program selects
+the first terminal application.
+Super+left drag moves a window and Super+right drag resizes it. The
+configuration at `/etc/wm.conf` controls resolution, scaling, fonts,
+wallpaper, palette and layout spacing. User overrides belong in
+`/home/.wmrc`. Keybindings use `bind.super+KEY = ACTION`; add `+shift` for
+shifted combinations. Supported actions are `terminal`, `launch:/absolute/path`,
+`close`, `minimize`, `maximize`, `focus-next`, `focus-prev`, `float`,
+`move-up/down/left/right` and `resize-up/down/left/right`. For example:
+`bind.super+e = launch:/bin/less`. Explicit duplicate bindings and unknown
+keys, modifiers or actions make the configuration invalid.
 
 `make run` uses a working IDE disk at `local/home.img`. Only `/home` persists;
 run `sync` before shutdown or reboot. Back up existing snapshots before
-upgrading to ABI 82: the new timestamp-aware format can read older records,
+upgrading from ABI 82 to ABI 84: the new timestamp-aware format can read older records,
 but older kernels cannot read new records. Never attach a host block device.
 
 ## MINIX V3 disk root (experimental)
@@ -118,8 +132,8 @@ nodes, other block sizes, automatic atime persistence, online journal or
 repair, native physical-disk installation and UEFI are not implemented.
 An interrupted transaction leaves a dirty marker; an unlinked open inode
 keeps it set until final close. Dirty or invalid root disks fall back to
-RAM root. Native QEMU disk boot and persistence passed; independent Linux fsck
-verification remains pending. Do not use valuable data in this experimental filesystem. Do not attach a host block device.
+RAM root. Native QEMU disk boot and reboot persistence passed. Linux fsck.minix
+verified the extracted MINIX V3 partition after the guest test. Do not use valuable data in this experimental filesystem. Do not attach a host block device.
 
 ## Networking and HTTPS
 
@@ -135,13 +149,15 @@ httpget http://example.org/
 httpsget https://valid-isrgrootx1.letsencrypt.org/
 ```
 
-The default trust anchor is the single ISRG Root X1 DER certificate at
-`/etc/ca.der`; `httpsget -C file.der` selects another trusted anchor.
-TLS 1.2 uses ECDHE, RSA/ECDSA signatures and AES-128-GCM. Redirects,
-chunked transfer encoding, TLS 1.3, IPv6 and arbitrary CA bundles are
-not supported. RDRAND is required; there is no insecure entropy fallback.
-The guest must have a correct clock. A successful public test endpoint
-is not proof of compatibility with every HTTPS server.
+The default trust file `/etc/ca.der` contains concatenated DER certificates
+for ISRG Root X1 and Sectigo Public Server Authentication Root E46.
+`httpsget -C file.der` replaces the default set; repeat `-C` for additional
+files. Each file may contain one DER certificate or a concatenated DER bundle.
+TLS 1.2 uses ECDHE, RSA/ECDSA signatures and AES-128-GCM. HTTPS follows up to
+five redirects, decodes chunked bodies and rejects HTTPS-to-HTTP downgrades.
+Set the guest RTC to UTC and use a CPU with RDRAND. TLS 1.3 and IPv6 are
+unsupported. To repeat the public endpoint checks, run
+`python3 tests/test.py --letsencrypt` and `python3 tests/test.py --github-release`.
 
 To rebuild the staged HTTPS client, obtain the official BearSSL 0.6 source
 archive from https://bearssl.org/ and run:
@@ -153,6 +169,16 @@ make -j4 iso
 
 The build checks the archive SHA-256:
 `6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14`.
+
+## Optional packages
+
+On an installed MINIX V3 root, configure signed HTTPS repositories in
+`/etc/mxp/repos.conf` and provision their public keys under `/etc/mxp/keys`.
+Run `mxp update`, `mxp search`, then `mxp install NAME`. Optional commands
+are installed in `/usr/local/bin`. Use `mxp list`, `mxp verify` and
+`man mxp` to inspect the installation. The base configuration has no enabled
+repositories. The local release collection includes cal, calweek, make,
+paste, sed, sha256sum and tsort. See the [package format and publishing instructions](ports/mxp/README.md).
 
 ## Native C development
 
@@ -175,18 +201,14 @@ Expected output: `2.302585`.
 
 ## Verification
 
-On 2026-12-02 the ABI 84 release candidate passed the strict integration
-gate (31 acceptance groups, no skips; 889.4 seconds), including native
-compiler, libc, process, VFS, PTY, sbase, miniz and networking tests.
-Required 8, 16 and 32 MiB shell boot probes passed. Two subsequent
-installer runs passed native BIOS disk boot, disk-root MCC execution,
-60-byte names and reboot persistence. Local TLS tests passed; real HTTP
-and HTTPS to Let's Encrypt's ISRG Root X1 test server also passed.
-The main letsencrypt.org URL returned TLS I/O error 31; broader HTTPS
-compatibility remains unverified. Independent Linux fsck.minix was not
-run because the checker was unavailable.
+The ABI 84 baseline passed the strict integration gate. Native QEMU tests
+cover networking, TLS certificate rejection and the GitHub Releases checksum
+manifest download. The mxp suite uses a disposable MINIX V3 disk and a local
+signed HTTPS repository. Installation, verification, upgrades, interrupted
+downloads and recovery after reboot passed with 16 MiB of guest RAM.
+See [STATUS](STATUS) for the current image verification record.
 
-Re-run verification for the exact release image:
+Run the acceptance gate to verify the exact current image:
 
 ```sh
 python3 tests/mxnonnetgate.py --jobs 4 --final --miniz --miniz-source /tmp/minixel-miniz-3.0.2
